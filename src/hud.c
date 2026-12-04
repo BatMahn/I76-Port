@@ -1,0 +1,831 @@
+/*
+ * hud.c - the original's in-car display, notepad and map screen (hud.h). Each function names the I76.EXE function it
+ * follows; docs/DECOMP.md "The dashboard, radar, notepad and map" has the whole reading.
+ *
+ * Bitmaps. The gauges' pictures reach the screen through 0x43d910 mode 5, which reads their rows backwards: as
+ * stored they are upside down. Here they are turned over when loaded and every coordinate is top-down; ETBL's y
+ * values are top-down in the turned picture (0x481420 makes bottom-up rows of them with "height - y"). The notepad
+ * and the map go to the screen with mode 0 (rows in stored order) and are used as stored.
+ */
+#include "hud.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bwd2.h"
+#include "defs.h"
+#include "tex.h"
+
+typedef struct { int w, h; uint8_t *p; } himg;   /* palette indices, rows top first */
+
+typedef struct { char name[17]; int x, y, w, h; } etbl_el;
+typedef struct { char map[14]; int kind, n; etbl_el *el; } etbl;
+
+typedef struct { char name[32]; himg img; int ok; } cached;
+
+#define HUD_CACHE   96
+#define HUD_SLOTS   5     /* the weapons panel's rows (0x4561f0: at most 5) */
+#define HUD_SPSLOTS 3     /* the specials panel's rows (0x42dfc0: 0x11 .. 0x13) */
+#define HUD_CONTACTS 64
+
+typedef struct {
+    int   ent;            /* game entity */
+    float x, z;           /* +0xc / +0x10: across and ahead of the player's car (0x4202d0) */
+    float dist;           /* +0x14 (0x42e4c0) */
+    float next_age;       /* +0x18: when the blip next fades a step */
+    int   age;            /* +0x1c: row of the colour ramp, 0 brightest, 0x69 faded; 0xff the target */
+} contact;
+
+struct hud {
+    i76fs  *fs;
+    int     lo;           /* the 320 x 200 art (0x4d4b8c = 0: screen modes 6 and up) */
+    uint8_t pal[768];
+    etbl   *tab;
+    int     ntab;
+    cached  cache[HUD_CACHE];
+    int     ncache;
+    /* the panels the game paints into (persistent, like the original's textures) */
+    himg    sy, cm, gear, bk, bks;
+    int     have_sy, have_cm, have_gear, have_bk, have_bks;
+    /* 0x426b60 / 0x427090 / 0x4274d0 state: last drawn state of each diagram part (-1: none yet, 0x426410) */
+    int     sys_last[8], comp_last[7], gear_last;
+    float   compass_last;
+    int     compass_x;
+    int     speed_frame, rpm_frame;
+    float   mph, rpm, heading;
+    float   armour_scale[8];   /* 100 / starting value (0x425e50) */
+    /* weapons panel */
+    int     nslot, nweap;
+    int     wfamily[HUD_SLOTS], windex[HUD_SLOTS], wturret[HUD_SLOTS], wdiode[HUD_SLOTS];
+    int     digit[HUD_SLOTS][4];  /* 0x4dc258 / 0x4dc270 / 0x4dc288 / 0x4dc2a0: what each counter wheel shows */
+    /* radar (0x41ff50: range 1, on; 0x41fff0: sweep record, 29 steps to the turn) */
+    int     range, sweep, sweep_prev, steps, radar_drawn;
+    double  sweep_time;
+    contact con[HUD_CONTACTS];
+    int     ncon;
+    uint8_t ramp[256];        /* 0x50a4d8 (0x41fcf0) */
+    himg    radar;            /* this frame's radar picture */
+    int     have_radar;
+    uint32_t seed;            /* MSVC rand(), for the panels' housings (0x4561f0, 0x42dfc0) */
+    int     ok_vdf;
+};
+
+/* ---- pictures ---- */
+
+static void img_free(himg *m) { free(m->p); m->p = NULL; m->w = m->h = 0; }
+
+static int img_copy(himg *dst, const himg *src)
+{
+    dst->p = malloc((size_t)src->w * (size_t)src->h);
+    if (!dst->p) return -1;
+    memcpy(dst->p, src->p, (size_t)src->w * (size_t)src->h);
+    dst->w = src->w;
+    dst->h = src->h;
+    return 0;
+}
+
+/* a picture, turned upright (flip) or in its stored row order; cached by name */
+static const himg *load_img(hud *h, const char *name, int flip)
+{
+    for (int i = 0; i < h->ncache; i++)
+        if (!strcmp(h->cache[i].name, name)) return h->cache[i].ok ? &h->cache[i].img : NULL;
+    if (h->ncache >= HUD_CACHE) return NULL;
+    cached *c = &h->cache[h->ncache++];
+    snprintf(c->name, sizeof c->name, "%s", name);
+    c->ok = 0;
+    tex_image *t = tex_load(h->fs, name + (flip ? 0 : 4));
+    if (!t) return NULL;
+    c->img.w = t->w;
+    c->img.h = t->h;
+    c->img.p = malloc((size_t)t->w * (size_t)t->h);
+    if (c->img.p) {
+        for (int y = 0; y < t->h; y++)
+            memcpy(c->img.p + (size_t)y * (size_t)t->w, t->pix + (size_t)(flip ? t->h - 1 - y : y) * (size_t)t->w, (size_t)t->w);
+        c->ok = 1;
+    }
+    tex_free(t);
+    return c->ok ? &c->img : NULL;
+}
+static const himg *get_img(hud *h, const char *name) { return load_img(h, name, 1); }
+/* the notepad and the map go to the screen in their stored order (0x43d910 mode 0, 0x43df60), not flipped */
+static const himg *get_raw(hud *h, const char *name)
+{
+    char key[28];
+    snprintf(key, sizeof key, "raw:%.23s", name);
+    return load_img(h, key, 0);
+}
+
+static uint8_t nearest(const uint8_t *pal, float r, float g, float b)
+{
+    /* 0x43c050: the first palette entry with the least squared distance, over all 256 */
+    int best = 0;
+    float bd = 1e6f;
+    for (int i = 0; i < 256; i++) {
+        float dr = r - pal[i * 3] / 255.0f, dg = g - pal[i * 3 + 1] / 255.0f, db = b - pal[i * 3 + 2] / 255.0f;
+        float d = dg * dg + dr * dr + db * db;
+        if (d < bd) { bd = d; best = i; }
+    }
+    return (uint8_t)best;
+}
+
+/* MSVC's rand(): what 0x496200 is (seed * 214013 + 2531011, bits 16 .. 30) */
+static int msrand(hud *h)
+{
+    h->seed = h->seed * 214013u + 2531011u;
+    return (int)((h->seed >> 16) & 0x7fff);
+}
+
+/* ---- ETBL (0x481320, 0x4815f0, 0x481570) ---- */
+
+static void load_etbl(hud *h, const uint8_t *d, size_t len)
+{
+    int n = bwd2_chunks(d, len, NULL, 0);
+    if (n <= 0) return;
+    bwd2_chunk *ch = calloc((size_t)n, sizeof *ch);
+    if (!ch) return;
+    bwd2_chunks(d, len, ch, n);
+    for (int i = 0; i < n; i++) {
+        if (strcmp(ch[i].tag, "ETBL") || ch[i].size < 21) continue;
+        const uint8_t *p = ch[i].data;
+        uint32_t kind = bwd2_u32(p + 13), cnt = bwd2_u32(p + 17);
+        if (cnt > 512 || 21 + (size_t)cnt * 32 > ch[i].size) continue;
+        /* 0x481320: a table already listed under its map name is not added again */
+        char map[14];
+        bwd2_name(map, p, 13);
+        int dup = 0;
+        for (int k = 0; k < h->ntab; k++) dup |= h->tab[k].kind == (int)kind && !strcmp(h->tab[k].map, map);
+        if (dup) continue;
+        etbl *nt = realloc(h->tab, (size_t)(h->ntab + 1) * sizeof *nt);
+        if (!nt) break;
+        h->tab = nt;
+        etbl *t = &h->tab[h->ntab];
+        memcpy(t->map, map, sizeof map);
+        t->kind = (int)kind;
+        t->n = (int)cnt;
+        t->el = calloc(cnt ? cnt : 1, sizeof *t->el);
+        if (!t->el) break;
+        for (uint32_t e = 0; e < cnt; e++) {
+            const uint8_t *r = p + 21 + e * 32;
+            bwd2_name(t->el[e].name, r, 16);
+            t->el[e].x = (int32_t)bwd2_u32(r + 16);
+            t->el[e].y = (int32_t)bwd2_u32(r + 20);
+            t->el[e].w = (int32_t)bwd2_u32(r + 24);
+            t->el[e].h = (int32_t)bwd2_u32(r + 28);
+        }
+        h->ntab++;
+    }
+    free(ch);
+}
+
+/* 0x4815f0: a piece of art by name, from the kind-0 tables (map name and rectangle) */
+static const etbl_el *src_el(const hud *h, const char *name, const char **map)
+{
+    for (int i = 0; i < h->ntab; i++) {
+        if (h->tab[i].kind != 0) continue;
+        for (int e = 0; e < h->tab[i].n; e++)
+            if (!strcmp(h->tab[i].el[e].name, name)) { *map = h->tab[i].map; return &h->tab[i].el[e]; }
+    }
+    return NULL;
+}
+
+/* 0x481570: a place by name in a panel's kind-1 table */
+static const etbl_el *dst_el(const hud *h, const char *map, const char *name)
+{
+    for (int i = 0; i < h->ntab; i++) {
+        if (h->tab[i].kind != 1 || strcmp(h->tab[i].map, map)) continue;
+        for (int e = 0; e < h->tab[i].n; e++)
+            if (!strcmp(h->tab[i].el[e].name, name)) return &h->tab[i].el[e];
+        return NULL;
+    }
+    return NULL;
+}
+
+/* the hi-res names are the 320 x 200 names without their leading "3" (0x4d4b8c added to every name's address) */
+static const char *nm(const hud *h, const char *lo_name) { return h->lo ? lo_name : lo_name + 1; }
+
+/* 0x481420: the art piece src copied (texel 255 left out: 0x43d910 mode 1) to the place dst of the panel. The
+ * source rows are 0x4392f0's (height - y - h + 1) .. (height - y) counted from the bottom: top-down that is y - 1 ..
+ * y + h - 2; the destination's top is the place's y */
+static void put(hud *h, himg *panel, const char *map, const char *dst, const char *src)
+{
+    const char *smap = NULL;
+    const etbl_el *d = dst_el(h, map, dst), *s = src_el(h, src, &smap);
+    if (!d || !s || !panel->p) return;
+    const himg *im = get_img(h, smap);
+    if (!im) return;
+    for (int r = 0; r < s->h; r++) {
+        int sy = s->y - 1 + r, dy = d->y + r;
+        if (sy < 0 || sy >= im->h || dy < 0 || dy >= panel->h) continue;
+        for (int c = 0; c < s->w; c++) {
+            int sx = s->x + c, dx = d->x + c;
+            if (sx < 0 || sx >= im->w || dx < 0 || dx >= panel->w) continue;
+            uint8_t v = im->p[sy * im->w + sx];
+            if (v != 255) panel->p[dy * panel->w + dx] = v;
+        }
+    }
+}
+
+/* 0x4819f0 (across) and 0x481800 (down): a window of the strip between the art pieces a and b, at the fraction f of
+ * the way, copied whole (0x43d910 mode 0) to the place dst. The window is one texel wider (0x4819f0) or taller
+ * (0x481800) than piece a and one row higher: 0x4392f0 is given the inclusive ends x .. x + w and
+ * (height - y - h) .. (height - y). Returns the strip column / row used */
+static int roll(hud *h, himg *panel, const char *map, const char *dst, const char *a, const char *b, float f, int down)
+{
+    const char *ma = NULL, *mb = NULL;
+    const etbl_el *d = dst_el(h, map, dst), *ea = src_el(h, a, &ma), *eb = src_el(h, b, &mb);
+    if (!d || !ea || !eb || !panel->p) return -1;
+    const himg *im = get_img(h, ma);
+    if (!im) return -1;
+    int from = down ? ea->y : ea->x, to = down ? eb->y : eb->x;
+    int at = from + (int)((float)(to - from) * f + 0.5f);   /* ftol of the product plus 0.5 */
+    if (at == from) at = to;
+    int sx0 = down ? ea->x : at, sy0 = down ? at : ea->y;
+    int wcols = ea->w + 1, hrows = ea->h + 1;
+    for (int r = 0; r < hrows; r++) {
+        int sy = sy0 - 1 + r, dy = d->y - 1 + r;
+        if (sy < 0 || sy >= im->h || dy < 0 || dy >= panel->h) continue;
+        for (int c = 0; c < wcols; c++) {
+            int sx = sx0 + c, dx = d->x + c;
+            if (sx < 0 || sx >= im->w || dx < 0 || dx >= panel->w) continue;
+            panel->p[dy * panel->w + dx] = im->p[sy * im->w + sx];
+        }
+    }
+    return at;
+}
+
+/* ---- setting up (0x426410, 0x425e50, 0x4561f0, 0x42dc00, 0x41ff50, 0x41fcf0) ---- */
+
+static int load_panel(hud *h, himg *dst, const char *name)
+{
+    const himg *im = get_img(h, name);
+    return im ? img_copy(dst, im) : -1;
+}
+
+/* the 5 states of a diagram part: name suffix and the percentage range (0x4d4328: 24-byte rows, name[16], lo, hi) */
+static const struct { const char *suffix; int lo, hi; } part_state[5] = {
+    { "_off", 100, 100 }, { "_grn", 67, 99 }, { "_ylw", 34, 66 }, { "_red", 1, 33 }, { "_drk", 0, 0 },
+};
+/* the weapon diodes' (0x4db480): off, green, yellow, red, drk with the same ranges */
+static const char *const diode_name[5] = { "3off", "3green", "3yellow", "3red", "3drk" };
+
+/* 0x4569b0's name tables (0x4db498 off, 0x4db738 on; turrets 0x4db9d8 ...): by 7 x family + index */
+static const char *dymo_base(int family, int index, int turret)
+{
+    static const char *const fixed[7][7] = {
+        { 0 }, { 0 },
+        { "30cal_mg", "50cal_mg", "762_mg", "20mm_can", "25mm_can", "30mm_can", "hades_can" },
+        { "he_mortar", "wp_mortar", "clustrbmb", "ezk_mortar", 0, 0, 0 },
+        { "fr_rocket", "an_missile", "dr_missile", "cherub_msl", 0, 0, 0 },
+        { "flame", "gaslaunchr", "napalm", "pyro_tonic", 0, 0, 0 },
+        { "oilslick", "smokescrn", "caltrops", "landmines", "bloxdroppr", "firedroppr", "car_eraser" },
+    };
+    if (turret || family < 2 || family > 6 || index < 0 || index > 6) return NULL;
+    return fixed[family][index];
+}
+
+hud *hud_new(game *g)
+{
+    if (!g || g->player < 0 || !g->fs) return NULL;
+    hud *h = calloc(1, sizeof *h);
+    if (!h) return NULL;
+    h->fs = g->fs;
+    h->seed = 1;
+    if (tex_palette(g->fs, g->msn->palette, h->pal)) { free(h); return NULL; }
+    h->pal[0] = h->pal[1] = h->pal[2] = 0;   /* as scene.c: index 0 black */
+    /* the player's VCF -> VDF: its ETBL chunks, the armour's starting values, the weapons */
+    char file[24];
+    size_t len = 0, l2 = 0;
+    vcf_def vcf;
+    snprintf(file, sizeof file, "%s.vcf", g->ent[g->player].def->name);
+    uint8_t *d = i76fs_read(g->fs, file, &len), *d2 = NULL;
+    if (!d || vcf_load(d, len, &vcf) || !(d2 = i76fs_read(g->fs, vcf.vdf, &l2))) { free(d); free(h); return NULL; }
+    load_etbl(h, d2, l2);
+    free(d2);
+    free(d);
+    for (int k = 0; k < 4; k++) {   /* 0x425e50: 100 / the starting value, front left right back, armour then chassis */
+        h->armour_scale[k] = vcf.armour[k] ? 100.0f / (float)vcf.armour[k] : 0;
+        h->armour_scale[4 + k] = vcf.chassis[k] ? 100.0f / (float)vcf.chassis[k] : 0;
+    }
+    for (int k = 0; k < vcf.nweapon && h->nweap < HUD_SLOTS; k++) {   /* combat.c's order: the WEPN chunks that load */
+        size_t l3 = 0;
+        gdf_def gd;
+        uint8_t *d3 = i76fs_read(g->fs, vcf.weapon[k].gdf, &l3);
+        if (!d3 || gdf_load(d3, l3, &gd)) { free(d3); continue; }
+        free(d3);
+        h->wfamily[h->nweap] = (int)gd.family;
+        h->windex[h->nweap] = gd.index >= 10 ? (int)gd.index - 10 : (int)gd.index;
+        h->wturret[h->nweap] = gd.index >= 10;
+        h->nweap++;
+    }
+    if (!h->ntab) { hud_free(h); return NULL; }
+    h->lo = 0;
+    hud_draw(h, g, NULL, -1);   /* picks the art for the default 640-wide layout; hud_draw switches on a size change */
+    return h;
+}
+
+static void gauges(hud *h, const game *g);
+
+/* (re)build the panels for the hi-res or the 320 x 200 art (0x426410, 0x4561f0, 0x42dc00) */
+static void build(hud *h, const game *g, int lo)
+{
+    h->lo = lo;
+    img_free(&h->sy); img_free(&h->cm); img_free(&h->gear); img_free(&h->bk); img_free(&h->bks);
+    /* 0x426410: the names by 0x4d4b8c (0x4d48c8 + 13 x index) */
+    h->have_sy = !load_panel(h, &h->sy, lo ? "zsy_320.map" : "zsy_.map");
+    h->have_cm = !load_panel(h, &h->cm, lo ? "zcm_320.map" : "zcm_.map");
+    h->have_gear = !load_panel(h, &h->gear, "zgear101.map");
+    h->have_bk = !load_panel(h, &h->bk, lo ? "zbk_320.map" : "zbk_.map");
+    h->have_bks = !load_panel(h, &h->bks, lo ? "zbks_320.map" : "zbks_.map");
+    for (int i = 0; i < 8; i++) h->sys_last[i] = -1;    /* 0x426647: rep stosd -1 into 0x550180 */
+    for (int i = 0; i < 7; i++) h->comp_last[i] = -1;   /* 0x54fa20 */
+    h->gear_last = -1;                                   /* 0x54f950 */
+    h->compass_last = -500.0f;                           /* 0x5501a0 */
+    /* the weapons panel (0x4561f0): per row, a housing picked at random (rand() / 32767 x 5: 0 .. 5, where 5 names
+     * no piece of art and draws nothing), then the weapon's diode, label and counter */
+    const char *bkmap = lo ? "zbk_320.map" : "zbk_.map";
+    char dst[24], src[24];
+    int ammo[HUD_SLOTS] = { 0 };
+    char names[HUD_SLOTS][17];
+    int n = combat_weapons(g, g->player, names, ammo, HUD_SLOTS);
+    h->nslot = HUD_SLOTS;
+    for (int k = 0; k < h->nslot; k++) {
+        int r = (int)((float)msrand(h) * 3.05185e-05f * 5.0f);
+        snprintf(dst, sizeof dst, "%s%d", nm(h, "3bracket_"), k + 1);
+        snprintf(src, sizeof src, "%s%d", nm(h, "3housing"), r + 1);
+        put(h, &h->bk, bkmap, dst, src);
+        if (k >= n || k >= h->nweap) continue;
+        /* 0x456c10: the diode by the weapon's hit points in percent (the port's weapons take no damage: 100) */
+        h->wdiode[k] = 0;
+        snprintf(dst, sizeof dst, "%s%d", nm(h, "3diode_"), k + 1);
+        put(h, &h->bk, bkmap, dst, nm(h, diode_name[0]));
+        /* 0x4569b0: the label, "on" for the selected weapon */
+        const char *base = dymo_base(h->wfamily[k], h->windex[k], h->wturret[k]);
+        if (base) {
+            snprintf(dst, sizeof dst, "%s%d", nm(h, "3dymo_"), k + 1);
+            snprintf(src, sizeof src, "%s%s%s", h->lo ? "3" : "", base, k == 0 ? "_on" : "_off");
+            put(h, &h->bk, bkmap, dst, src);
+        }
+        int a = ammo[k];
+        h->digit[k][0] = a % 10; h->digit[k][1] = a / 10 % 10; h->digit[k][2] = a / 100 % 10; h->digit[k][3] = a / 1000 % 10;
+        static const char *const wheel[4] = { "3num_ones_", "3num_tens_", "3num_hunds_", "3num_thous_" };
+        for (int w = 0; w < 4; w++) {   /* 0x456cf0 with its last argument 1: draw what the wheel holds */
+            snprintf(dst, sizeof dst, "%s%d", nm(h, wheel[w]), k + 1);
+            roll(h, &h->bk, bkmap, dst, nm(h, "3top"), nm(h, "3bottom"), (float)h->digit[k][w] * 0.1f, 1);
+        }
+    }
+    /* the specials panel (0x42dfc0): a housing per row; the port's cars have no specials, so nothing else */
+    const char *bksmap = lo ? "zbks_320.map" : "zbks_.map";
+    for (int k = 0; k < HUD_SPSLOTS; k++) {
+        int r = (int)((float)msrand(h) * 3.05185e-05f * 5.0f);
+        snprintf(dst, sizeof dst, "%s%d", nm(h, "3sp_bracket_"), k + 1);
+        snprintf(src, sizeof src, "%s%d", nm(h, "3housing"), r + 1);
+        put(h, &h->bks, bksmap, dst, src);
+    }
+    gauges(h, g);
+}
+
+void hud_free(hud *h)
+{
+    if (!h) return;
+    for (int i = 0; i < h->ncache; i++) img_free(&h->cache[i].img);
+    for (int i = 0; i < h->ntab; i++) free(h->tab[i].el);
+    free(h->tab);
+    img_free(&h->sy); img_free(&h->cm); img_free(&h->gear); img_free(&h->bk); img_free(&h->bks); img_free(&h->radar);
+    free(h);
+}
+
+/* ---- every frame ---- */
+
+/* 0x427090 (armour and chassis) and 0x4274d0 (components): a part is redrawn when its state changes */
+static void systems(hud *h, const game *g)
+{
+    if (!h->have_sy) return;
+    const char *map = h->lo ? "zsy_320.map" : "zsy_.map";
+    int arm[4] = { 0 }, ch[4] = { 0 };
+    if (combat_vehicle(g, g->player, arm, ch)) return;
+    /* the eight parts, each with its value (front, left, right, back as 0x427090 pairs vehicle +0x138 .. +0x154) */
+    static const char *const part[8] = { "3farm", "3larm", "3rarm", "3barm", "3fchas", "3lchas", "3rchas", "3bchas" };
+    int val[8];
+    for (int k = 0; k < 4; k++) {
+        val[k] = (int)((float)arm[k] * h->armour_scale[k] + 0.5f);
+        val[4 + k] = (int)((float)ch[k] * h->armour_scale[4 + k] + 0.5f);
+    }
+    char src[24];
+    for (int s = 0; s < 5; s++)
+        for (int k = 0; k < 8; k++)
+            if (part_state[s].lo <= val[k] && val[k] <= part_state[s].hi && h->sys_last[k] != s) {
+                snprintf(src, sizeof src, "%s%s", nm(h, part[k]), part_state[s].suffix);
+                put(h, &h->sy, map, nm(h, part[k]), src);
+                h->sys_last[k] = s;
+            }
+    /* components (engine, suspension, brakes, four tyres): the port does not model them, so they stay whole - the
+     * "_off" state that 0x4274d0 draws at 100 percent */
+    static const char *const comp[7] = { "3engine", "3suspen", "3brakes", "3rrtire", "3rltire", "3frtire", "3fltire" };
+    static const char *const comp_art[7] = { "3engine", "3suspen", "3brakes", "3tire", "3tire", "3tire", "3tire" };
+    for (int k = 0; k < 7; k++)
+        if (h->comp_last[k] != 0) {
+            snprintf(src, sizeof src, "%s%s", nm(h, comp_art[k]), part_state[0].suffix);
+            put(h, &h->sy, map, nm(h, comp[k]), src);
+            h->comp_last[k] = 0;
+        }
+}
+
+/* 0x4202d0 (the contacts) and the sweep of 0x4208f0 */
+static void radar_tick(hud *h, const game *g)
+{
+    const game_entity *pl = &g->ent[g->player];
+    double now = g->time;
+    /* the contacts: vehicles (class 1, 8, 9: 0x42e660) other than the player's, alive with the engine running
+     * (0x42d340), within 600 (0x4d3a4c) on the ground plane; across and ahead of the player's car by its heading
+     * (0x42e440: atan2 of the forward row's x and z) */
+    float hd = atan2f(pl->fwd[0], pl->fwd[2]);
+    if (hd < 0) hd += 6.2831853f;
+    float sn = sinf(hd), cs = cosf(hd);
+    contact old[HUD_CONTACTS];
+    int nold = h->ncon;
+    memcpy(old, h->con, sizeof old);
+    h->ncon = 0;
+    for (int i = 0; i < g->nent && h->ncon < HUD_CONTACTS; i++) {
+        const game_entity *e = &g->ent[i];
+        if (i == g->player || !e->def || !e->has_car) continue;
+        if (e->def->cls != 1 && e->def->cls != 8 && e->def->cls != 9) continue;
+        if (e->dead || !(e->car.flags & DYN_ENGINE_ON)) continue;
+        float dx = e->pos[0] - pl->pos[0], dz = e->pos[2] - pl->pos[2];
+        if (dx * dx + dz * dz >= 600.0f * 600.0f) continue;
+        contact c = { .ent = i, .age = 0x69, .next_age = 0 };   /* a new blip starts faded (0x420602) */
+        for (int k = 0; k < nold; k++)
+            if (old[k].ent == i) { c = old[k]; break; }
+        c.x = cs * dx - sn * dz;
+        c.z = sn * dx + cs * dz;
+        c.dist = sqrtf(dx * dx + dz * dz);
+        /* fading: 3 rows of the ramp a second, up to 0x69 (0x4204bd) */
+        if (!(now < c.next_age)) {
+            while (c.next_age < now) {
+                c.next_age += 1.0f;
+                if (c.age < 0x69) c.age += 3;
+            }
+        }
+        h->con[h->ncon++] = c;
+    }
+    /* the sweep: one step of 30 every 0.2 s of game time (0x420d04, table 0x50a5e0) */
+    h->sweep_prev = h->sweep;
+    if (!(now < h->sweep_time)) {
+        while (h->sweep_time < now) {
+            h->sweep_time += 0.2f;
+            h->sweep = h->sweep == 29 ? 0 : h->sweep + 1;
+        }
+    }
+    /* a blip whose bearing lies between the last step's angle and this one's lights up (0x420bb1): angles are the
+     * step x 2 pi / 29 (the record's +4), taken to (-pi, pi] */
+    float step = 6.2831853f / (float)h->steps;
+    float a1 = (float)h->sweep * step, a0 = (float)h->sweep_prev * step;
+    if (a1 > 3.14159265f) a1 -= 6.2831853f;
+    if (a0 > 3.14159265f) a0 -= 6.2831853f;
+    for (int k = 0; k < h->ncon; k++) {
+        contact *c = &h->con[k];
+        float a = atan2f(c->x, c->z);
+        if (!(a < a0) && !(a1 < a)) c->age = 0;
+    }
+}
+
+/* the radar's picture this frame (0x4208f0, normal path): the sweep frame of zradf000.tmt, the range lamp, the
+ * contact lamp, the blips */
+static void radar_paint(hud *h)
+{
+    char name[32];
+    snprintf(name, sizeof name, "zradf%03d", h->sweep);
+    const himg *bg = get_img(h, name);
+    img_free(&h->radar);
+    h->have_radar = 0;
+    h->radar_drawn = 0;
+    if (!bg || img_copy(&h->radar, bg)) return;
+    h->have_radar = 1;
+    /* 0x4816e0(.., "zrad.map", "range_pos", range name) - the names by range at 0x4d3a50 */
+    put(h, &h->radar, "zrad.map", "range_pos", h->range == 0 ? "range_1" : "range_3");
+    const float range = h->range == 0 ? 100.0f : 600.0f;   /* 0x4d3a48 */
+    int any = 0;
+    for (int k = 0; k < h->ncon; k++) {
+        const contact *c = &h->con[k];
+        any = 1;   /* 0x420eb6: set for every listed contact, before the range test */
+        float fx = c->x / range, fz = c->z / range;
+        if (fz * fz + fx * fx > 1.0f) continue;
+        /* 0x420f16: column 0x61 + x x 52, row (from the bottom) 0x39 + z x 52, kept inside, a 2 x 2 block */
+        int col = (int)(fx * 52.0f) + 0x61, row = (int)(fz * 52.0f) + 0x39;
+        if (col > h->radar.w - 1) col = h->radar.w - 1;
+        if (row > h->radar.h - 1) row = h->radar.h - 1;
+        if (col < 0) col = 0;
+        if (row < 0) row = 0;
+        uint8_t colour = h->ramp[c->age & 255];
+        for (int x = col; x < col + 2 && x < h->radar.w; x++)
+            for (int y = row; y < row + 2 && y < h->radar.h; y++) h->radar.p[(h->radar.h - 1 - y) * h->radar.w + x] = colour;
+        h->radar_drawn++;
+    }
+    put(h, &h->radar, "zrad.map", "led_pos", any ? "radled_1" : "radled_2");   /* 0x420c86 / 0x420cd6 */
+}
+
+/* the gauges' part of 0x426b60 (speedometer, tachometer, damage diagram, compass, gear selector) */
+static void gauges(hud *h, const game *g)
+{
+    const game_entity *e = &g->ent[g->player];
+    const dyn_car *c = &e->car;
+    /* 0x426eb0: the speedometer's frame, from the engine's +0x24 (mph): at most 150, not below 0, x 0.193333 */
+    float v = c->engine.mph;
+    if (v > 150.0f) v = 150.0f;
+    if (v < 0) v = 0;
+    h->mph = v;
+    h->speed_frame = (int)(v * 0.193333f);
+    if (h->speed_frame > 29) h->speed_frame = 29;
+    /* 0x426b60: the tachometer's, from +0x1c (rpm) at most 8400, x 0.003625 */
+    float r = c->engine.rpm;
+    if (r > 8400.0f) r = 8400.0f;
+    h->rpm = r;
+    h->rpm_frame = (int)(r * 0.003625f);
+    if (h->rpm_frame > 29) h->rpm_frame = 29;
+    systems(h, g);
+    /* the compass (0x426d49): the heading in degrees 0 .. 360; on a change the strip's window is copied */
+    float hd = atan2f(e->fwd[0], e->fwd[2]);
+    if (hd < 0) hd += 6.2831853f;
+    float deg = hd * 57.2958f;
+    h->heading = deg;
+    if (h->have_cm && deg != h->compass_last) {
+        int x = roll(h, &h->cm, h->lo ? "zcm_320.map" : "zcm_.map", nm(h, "3compass_window"), nm(h, "3left"), nm(h, "3right"),
+                     deg * 0.00277778f, 0);
+        if (x >= 0) h->compass_x = x;
+        h->compass_last = deg;
+    }
+    /* the gear selector (0x426e05): on a change of +0x104, the plate (prndback over prnd), then the arrow at the
+     * place named by the selector (0x4d42a8: park, reverse, neutral, drive, second, first) */
+    static const char *const sel[6] = { "park", "reverse", "neutral", "drive", "second", "first" };
+    if (h->have_gear && c->mode != h->gear_last && c->mode >= 0 && c->mode < 6) {
+        put(h, &h->gear, "zgear101.map", "prnd", "prndback");
+        put(h, &h->gear, "zgear101.map", sel[c->mode], "arrow");
+        h->gear_last = c->mode;
+    }
+}
+
+void hud_tick(hud *h, const game *g)
+{
+    if (!h || g->player < 0) return;
+    gauges(h, g);
+    /* the ammunition counters (0x455d90 -> 0x456cf0 with 0): a wheel that differs from the count steps back one */
+    if (h->have_bk) {
+        int ammo[HUD_SLOTS] = { 0 };
+        char names[HUD_SLOTS][17];
+        int n = combat_weapons(g, g->player, names, ammo, HUD_SLOTS);
+        static const char *const wheel[4] = { "3num_ones_", "3num_tens_", "3num_hunds_", "3num_thous_" };
+        char dst[24];
+        for (int k = 0; k < n && k < h->nweap; k++) {
+            int want[4] = { ammo[k] % 10, ammo[k] / 10 % 10, ammo[k] / 100 % 10, ammo[k] / 1000 % 10 };
+            for (int w = 0; w < 4; w++) {
+                if (want[w] == h->digit[k][w]) continue;
+                if (--h->digit[k][w] == -1) h->digit[k][w] = 9;
+                snprintf(dst, sizeof dst, "%s%d", nm(h, wheel[w]), k + 1);
+                roll(h, &h->bk, h->lo ? "zbk_320.map" : "zbk_.map", dst, nm(h, "3top"), nm(h, "3bottom"), (float)h->digit[k][w] * 0.1f, 1);
+            }
+        }
+    }
+    radar_tick(h, g);
+    /* 0x420d04: the radar's picture is painted again only when the sweep steps */
+    if (!h->have_radar || h->sweep != h->sweep_prev) radar_paint(h);
+}
+
+/* ---- drawing ---- */
+
+/* the overlay's places by screen mode (0x4d4b80: 24-byte rows, +4 scaled, +8 x, +0xc y, +0x10 w, +0x14 h; row for
+ * mode m, element k at 0x4d4b80 + 24 x (m + 8k)): radar, weapons, damage diagram, compass, speedometer, tachometer,
+ * gear selector, specials, rear-view mirror */
+static const int layout[9][9][5] = {
+    { { 0 } },
+    { { 0, 0, 0, 174, 120 }, { 0, 175, 0, 182, 124 }, { 0, 400, 0, 140, 118 }, { 0, 15, 1153, 87, 66 }, { 0, 600, 1100, 79, 79 },
+      { 0, 825, 1100, 79, 79 }, { 0, 650, 1172, 211, 28 }, { 0, 1418, 1124, 182, 76 }, { 0, 1425, 10, 175, 55 } },
+    { { 0, 0, 0, 174, 120 }, { 0, 175, 0, 182, 124 }, { 0, 400, 0, 140, 118 }, { 0, 15, 977, 87, 66 }, { 0, 480, 915, 79, 79 },
+      { 0, 660, 915, 79, 79 }, { 0, 515, 999, 211, 28 }, { 0, 1098, 948, 182, 76 }, { 0, 1105, 10, 175, 55 } },
+    { { 0, 0, 0, 174, 120 }, { 0, 175, 0, 182, 124 }, { 0, 400, 0, 140, 118 }, { 0, 15, 731, 87, 66 }, { 0, 384, 654, 79, 79 },
+      { 0, 528, 654, 79, 79 }, { 0, 390, 739, 211, 28 }, { 0, 842, 692, 182, 76 }, { 0, 849, 10, 175, 55 } },
+    { { 0, 0, 0, 174, 120 }, { 0, 175, 0, 182, 124 }, { 0, 400, 0, 140, 118 }, { 0, 15, 553, 87, 66 }, { 0, 300, 481, 79, 79 },
+      { 0, 412, 481, 79, 79 }, { 0, 290, 572, 211, 28 }, { 0, 618, 524, 182, 76 }, { 0, 640, 10, 175, 55 } },
+    { { 0, 0, 0, 174, 120 }, { 0, 190, 0, 182, 124 }, { 0, 392, 0, 140, 118 }, { 0, 15, 433, 87, 66 }, { 0, 220, 373, 79, 79 },
+      { 0, 350, 373, 79, 79 }, { 0, 225, 452, 211, 28 }, { 0, 458, 404, 182, 76 }, { 0, 465, 125, 175, 55 } },
+    { { 1, 0, 0, 116, 80 }, { 0, 120, 0, 105, 65 }, { 0, 235, 0, 66, 56 }, { 0, 2, 342, 37, 28 }, { 0, 163, 295, 52, 52 },
+      { 0, 262, 295, 52, 52 }, { 1, 185, 344, 105, 14 }, { 0, 375, 327, 105, 43 }, { 1, 370, 10, 100, 35 } },
+    { { 1, -24, 0, 109, 68 }, { 0, 89, 0, 105, 65 }, { 0, 198, 0, 66, 56 }, { 0, 2, 182, 37, 28 }, { 0, 39, 155, 42, 42 },
+      { 0, 85, 155, 42, 42 }, { 1, 112, 184, 105, 14 }, { 0, 214, 165, 105, 43 }, { 1, 233, 63, 87, 22 } },
+    { { 1, -24, 0, 109, 68 }, { 0, 89, 0, 105, 65 }, { 0, 198, 0, 66, 56 }, { 0, 2, 182, 37, 28 }, { 0, 39, 155, 42, 42 },
+      { 0, 85, 155, 42, 42 }, { 1, 112, 184, 105, 14 }, { 0, 214, 165, 105, 43 }, { 1, 233, 63, 87, 22 } },
+};
+
+/* 0x438db0: the screen mode by width */
+static int screen_mode(int w) { return w == 800 ? 4 : w == 1024 ? 3 : w == 640 ? 5 : w == 320 ? 7 : 6; }
+
+/* 0x43d910 mode 5 (texel 255 left out), or 0x43df60 into x0 .. x1, y0 .. y1 when scaled (nearest texel: the port's) */
+static void blit(const hud *h, swr_target *t, const himg *m, int x, int y, int sw, int sh, int key)
+{
+    if (!m || !m->p) return;
+    int dw = sw > 0 ? sw : m->w, dh = sh > 0 ? sh : m->h;
+    for (int r = 0; r < dh; r++) {
+        int ty = y + r;
+        if (ty < 0 || ty >= t->h) continue;
+        int sy = sh > 0 ? r * m->h / dh : r;
+        for (int c = 0; c < dw; c++) {
+            int tx = x + c;
+            if (tx < 0 || tx >= t->w) continue;
+            int sx = sw > 0 ? c * m->w / dw : c;
+            uint8_t v = m->p[sy * m->w + sx];
+            if (key && v == 255) continue;
+            size_t at = (size_t)ty * (size_t)t->w + (size_t)tx;
+            memcpy(t->rgb + at * 3, h->pal + v * 3, 3);
+            if (t->index) t->index[at] = v;
+        }
+    }
+}
+
+/* a line of BASE6X7.FNT into an index picture (fnt.h's format), each font pixel s x s; returns the width */
+static int text_width(const fnt_font *f, const char *s, int n, int sc)
+{
+    int x = 0;
+    for (int i = 0; i < n && s[i]; i++) {
+        unsigned ch = (unsigned char)s[i];
+        if (ch >= (unsigned)f->nglyph) ch = '?';
+        x += (int)bwd2_u32(f->data + bwd2_u32(f->data + 16 + ch * 4)) * sc;
+    }
+    return x;
+}
+static void text_put(const fnt_font *f, himg *m, int x, int y, const char *s, int n, int sc, uint8_t colour)
+{
+    for (int i = 0; i < n && s[i]; i++) {
+        unsigned ch = (unsigned char)s[i];
+        if (ch >= (unsigned)f->nglyph) ch = '?';
+        uint32_t o = bwd2_u32(f->data + 16 + ch * 4);
+        int w = (int)bwd2_u32(f->data + o);
+        const uint8_t *gl = f->data + o + 4;
+        for (int gy = 0; gy < f->height; gy++)
+            for (int gx = 0; gx < w; gx++) {
+                if (gl[gy * w + gx] == f->clear) continue;
+                for (int a = 0; a < sc; a++)
+                    for (int b = 0; b < sc; b++) {
+                        int px = x + gx * sc + b, py = y + gy * sc + a;
+                        if (px >= 0 && py >= 0 && px < m->w && py < m->h) m->p[py * m->w + px] = colour;
+                    }
+            }
+        x += w * sc;
+    }
+}
+
+/* 0x453b90: one objective, word-wrapped into the box; continuation lines indented by 10 (5 at 320 x 200 is not
+ * traced: the same 10 is passed for both); struck through when strike is set. Returns the height used */
+static int note_text(const fnt_font *f, himg *m, int left, int top, int width, int line, int indent, const char *s, int strike,
+                     int sc, uint8_t ink, uint8_t grey)
+{
+    int y = top;
+    size_t len = strlen(s);
+    while (*s) {
+        /* GetTextExtentExPoint: how many characters fit */
+        int fit = 0;
+        while ((size_t)fit < len && text_width(f, s, fit + 1, sc) <= width) fit++;
+        int n = fit;
+        if ((size_t)fit < len) {   /* back off to a space (0x453ca0), unless there is none */
+            int k = fit - 1;
+            while (k > 0 && s[k] != ' ' && s[k] != '\t') k--;
+            n = k > 0 ? k : fit;
+            if (n <= 0) n = 1;
+        } else n = (int)len;
+        text_put(f, m, left, y, s, n, sc, ink);
+        if (strike) {   /* 0x44b310: across the line at half the text's height, nearest(0.2, 0.2, 0.2) */
+            int w = text_width(f, s, n, sc), my = y + f->height * sc / 2;
+            for (int x = left; x < left + w; x++)
+                if (x >= 0 && x < m->w && my >= 0 && my < m->h) m->p[my * m->w + x] = grey;
+        }
+        y += line;
+        s += n;
+        len -= (size_t)n;
+        while (*s == ' ' || *s == '\t') { s++; len--; }
+        if (indent) { left += indent; width -= indent; indent = 0; }
+    }
+    return y - top;
+}
+
+static void draw_notepad(hud *h, const game *g, swr_target *t)
+{
+    /* 0x41e950: zhpd.map with the screen's digit - zhpd6 (a .VQM, 640 x 480) or zhpd3 (320 x 200) */
+    const himg *bg = get_raw(h, h->lo ? "zhpd3" : "zhpd6");
+    if (!bg || !g->font) { game_hud(g, t, 1); return; }
+    himg pad;
+    if (img_copy(&pad, bg)) return;
+    /* 0x41ec0b: the text box 448 x 317 at (82, 102); 228 x 199 at (40, 41) for 320 x 200 */
+    int bx = h->lo ? 40 : 82, by = h->lo ? 41 : 102, bw = h->lo ? 228 : 448;
+    int line = h->lo ? 14 : 16;   /* 0x41f022: 14, or 16 below mode 6 */
+    int sc = h->lo ? 1 : 2;       /* the port's: BASE6X7.FNT for the Lee typeface */
+    uint8_t ink = nearest(h->pal, 16 / 255.0f, 16 / 255.0f, 16 / 255.0f), grey = nearest(h->pal, 0.2f, 0.2f, 0.2f);
+    int y = by;
+    for (int i = 0; i < g->nobjective; i++) {
+        int st = g->objective_state[i];
+        if (st & OBJ_HIDDEN) continue;
+        y += note_text(g->font, &pad, bx, y, bw, line, 10, g->objective[i], (st & OBJ_SUCCEEDED) != 0, sc, ink, grey) + line;
+    }
+    /* 0x41ee07: whole if the sizes match, else stretched to the screen (0x43df60) */
+    if (pad.w == t->w && pad.h == t->h) blit(h, t, &pad, 0, 0, 0, 0, 0);
+    else blit(h, t, &pad, 0, 0, t->w, t->h, 0);
+    img_free(&pad);
+}
+
+static void draw_map(hud *h, const game *g, swr_target *t)
+{
+    /* 0x44f7f0: the overview picture WRLD names ("zmap6t01.map"; the disc has it as .VQM, which tex_load finds
+     * under the name without its extension), shown by 0x41e8c0: whole, or stretched to the screen */
+    char name[24];
+    snprintf(name, sizeof name, "%s", g->msn->overview);
+    const himg *m = get_raw(h, name);
+    if (!m) {
+        char *dot = strrchr(name, '.');
+        if (dot) *dot = 0;
+        m = get_raw(h, name);
+    }
+    if (!m) { game_hud(g, t, 0); return; }
+    if (m->w == t->w && m->h == t->h) blit(h, t, m, 0, 0, 0, 0, 0);
+    else blit(h, t, m, 0, 0, t->w, t->h, 0);
+}
+
+void hud_draw(hud *h, const game *g, swr_target *t, int screen)
+{
+    if (!h) { if (t) game_hud(g, t, screen == HUD_NOTEPAD); return; }
+    int mode = screen_mode(t ? t->w : 640);
+    int lo = mode >= 6;
+    if (!h->ok_vdf || lo != h->lo) {
+        /* the colour ramp (0x41fcf0): row i is the palette's nearest to (0.388 - i 0.00152, 0.776 - i 0.00217,
+         * 0.388 - i 0.00152); row 255 nearest to yellow (1, 1, 0) */
+        for (int i = 0; i < 255; i++)
+            h->ramp[i] = nearest(h->pal, 0.388235f - (float)i * 0.00152249f, 0.776471f - (float)i * 0.0021684f, 0.388235f - (float)i * 0.00152249f);
+        h->ramp[255] = nearest(h->pal, 1, 1, 0);
+        h->range = 1;      /* 0x41ff50 */
+        h->steps = 29;     /* 0x420053 */
+        build(h, g, lo);
+        h->ok_vdf = 1;
+    }
+    if (!t) return;
+    if (screen == HUD_NOTEPAD) { draw_notepad(h, g, t); return; }
+    if (screen == HUD_MAP) { draw_map(h, g, t); return; }
+    /* 0x4279c0: the nine pieces at their places */
+    char name[32];
+    if (!h->have_radar) radar_paint(h);
+    snprintf(name, sizeof name, "%s%02d", h->lo ? "zsped3" : "zsped1", h->speed_frame + 1);
+    const himg *sp = get_img(h, name);
+    snprintf(name, sizeof name, "%s%02d", h->lo ? "zrpms3" : "zrpms1", h->rpm_frame + 1);
+    const himg *rp = get_img(h, name);
+    const himg *piece[9] = { h->have_radar ? &h->radar : NULL, h->have_bk ? &h->bk : NULL, h->have_sy ? &h->sy : NULL,
+                             h->have_cm ? &h->cm : NULL, sp, rp, h->have_gear ? &h->gear : NULL, h->have_bks ? &h->bks : NULL, NULL };
+    for (int k = 0; k < 9; k++) {
+        const int *L = layout[mode][k];
+        if (L[0]) blit(h, t, piece[k], L[1], L[2], L[3], L[4], 1);
+        else blit(h, t, piece[k], L[1], L[2], 0, 0, 1);
+    }
+    /* the port's: the script's messages and the mission's end, as game_hud draws them, below the radar */
+    if (g->font) {
+        static const uint8_t shade[3] = { 0, 0, 0 }, amber[3] = { 255, 200, 60 }, red[3] = { 255, 90, 70 }, green[3] = { 120, 230, 120 };
+        int s = t->w >= 600 ? 2 : 1, lh = (g->font->height + 2) * s, row = 0, top = layout[mode][0][2] + layout[mode][0][4] + 6;
+        for (int i = g->nlog - 1; i >= 0 && row < 4; i--) {
+            if (g->time - g->log_time[i] > 8.0) break;
+            row++;
+        }
+        for (int i = g->nlog - row, k = 0; i < g->nlog; i++, k++) {
+            fnt_draw(g->font, t, 6 + s, top + k * lh + s, g->log[i], shade, s);
+            fnt_draw(g->font, t, 6, top + k * lh, g->log[i], strstr(g->log[i], "FAILED") ? red : amber, s);
+        }
+        if (g->ended) {
+            const char *m = g->end_success ? "MISSION COMPLETE" : "MISSION FAILED";
+            int x = (t->w - fnt_width(g->font, m, s * 2)) / 2;
+            fnt_draw(g->font, t, x + s, t->h / 2 + s, m, shade, s * 2);
+            fnt_draw(g->font, t, x, t->h / 2, m, g->end_success ? green : red, s * 2);
+        }
+    }
+}
+
+void hud_get_state(const hud *h, hud_state *o)
+{
+    memset(o, 0, sizeof *o);
+    if (!h) return;
+    o->speed_frame = h->speed_frame;
+    o->rpm_frame = h->rpm_frame;
+    o->gear = h->gear_last;
+    o->compass_x = h->compass_x;
+    o->radar_frame = h->sweep;
+    o->radar_range = h->range;
+    o->radar_drawn = h->radar_drawn;
+    o->mph = h->mph;
+    o->rpm = h->rpm;
+    o->heading_deg = h->heading;
+    const float range = h->range == 0 ? 100.0f : 600.0f;
+    for (int k = 0; k < h->ncon && o->ncontact < 16; k++) {
+        const contact *c = &h->con[k];
+        int n = o->ncontact++;
+        float fx = c->x / range, fz = c->z / range;
+        o->contact_ent[n] = c->ent;
+        o->contact_age[n] = c->age;
+        o->contact_px[n] = o->contact_py[n] = -1;
+        if (fz * fz + fx * fx <= 1.0f) {
+            o->contact_px[n] = (int)(fx * 52.0f) + 0x61;
+            o->contact_py[n] = 119 - ((int)(fz * 52.0f) + 0x39);   /* top-down, in the 120-row picture */
+        }
+    }
+}

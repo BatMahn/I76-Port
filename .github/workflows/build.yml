@@ -1,0 +1,204 @@
+name: Build
+
+# Every push and pull request builds every platform (the downloads are kept as workflow artifacts); a pushed tag
+# v<version> also publishes them as a GitHub release, with that version's CHANGELOG.md section as the notes.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  SDL3_VERSION: 3.4.18
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Version (the tag, else the changelog's newest + the commit)
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V=${GITHUB_REF_NAME#v}
+            [[ "$V" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "expected a tag such as v0.9.1" >&2; exit 1; }
+          else
+            V=$(awk '/^## [0-9]/ {print $2; exit}' CHANGELOG.md)+git${GITHUB_SHA::7}
+          fi
+          echo "version=$V" >> $GITHUB_OUTPUT
+          echo "version $V"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-22.04   # the oldest glibc still on GitHub's runners keeps the zip and .deb widely usable
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config zip libgl1-mesa-dev libegl1-mesa-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev
+
+      # Ubuntu 22.04 has no SDL3 package: build the release (its video and audio backends load at run time, so one
+      # build serves X11 and Wayland, PulseAudio, PipeWire and ALSA) and ship libSDL3.so.0 beside the programs
+      - name: Build SDL3
+        run: |
+          curl -sSfL -o sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz
+          tar xzf sdl3.tar.gz
+          cmake -S SDL3-${SDL3_VERSION} -B sdl3-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PWD/sdl3 \
+            -DCMAKE_INSTALL_LIBDIR=lib -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
+          cmake --build sdl3-build -j$(nproc)
+          cmake --install sdl3-build
+          echo "SDL3_DIR=$PWD/sdl3" >> $GITHUB_ENV
+          echo "SDL3_SRC=$PWD/SDL3-${SDL3_VERSION}" >> $GITHUB_ENV
+
+      - name: Build
+        run: |
+          make -j$(nproc) all I76_VERSION=$VERSION
+          make i76 I76_VERSION=$VERSION SDL3_DIR=$SDL3_DIR SDL3_LIBS="-L$SDL3_DIR/lib -lSDL3 -Wl,-rpath,\\\$\$ORIGIN"
+
+      - name: Start the game (off-screen, no game data - it must report the missing folder)
+        run: |
+          out=$(SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME=/tmp build/i76 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "game folder was not found"
+
+      - name: Package (zip, .deb)
+        run: sh scripts/package_linux.sh $VERSION x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: dist/*
+
+  fedora:
+    needs: version
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Build dependencies
+        run: dnf install -y git rpm-build gcc make pkgconf-pkg-config SDL3-devel
+
+      - uses: actions/checkout@v4
+
+      - name: Build the RPM
+        run: |
+          RPMVER=$(echo "$VERSION" | tr '+-' '~~')
+          rpmbuild -bb packaging/i76port.spec --define "_sourcedir $PWD" --define "_topdir $PWD/rpmbuild" \
+            --define "_version $RPMVER"
+          mkdir -p dist
+          cp rpmbuild/RPMS/*/*.rpm dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fedora
+          path: dist/*.rpm
+
+  windows:
+    needs: version
+    runs-on: ubuntu-24.04   # cross-compiled with MinGW-w64; SDL3.dll ships beside i76.exe
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: MinGW-w64 and SDL3 (MinGW development package)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 zip
+          curl -sSfL -o sdl3.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-devel-${SDL3_VERSION}-mingw.tar.gz
+          tar xzf sdl3.tar.gz
+          echo "SDL=$PWD/SDL3-${SDL3_VERSION}/x86_64-w64-mingw32" >> $GITHUB_ENV
+          echo "SDL3_LICENSE=$PWD/SDL3-${SDL3_VERSION}/LICENSE.txt" >> $GITHUB_ENV
+
+      - name: Build
+        run: make -j$(nproc) all i76 WINDOWS=1 CC=x86_64-w64-mingw32-gcc SDL3_DIR=$SDL I76_VERSION=$VERSION
+
+      - name: Package
+        run: |
+          mkdir -p dist/I76-Port
+          cp build/*.exe $SDL/bin/SDL3.dll dist/I76-Port/
+          x86_64-w64-mingw32-strip --strip-all dist/I76-Port/*.exe dist/I76-Port/SDL3.dll
+          # nothing but Windows' own DLLs and SDL3.dll
+          for f in dist/I76-Port/*.exe; do
+            x86_64-w64-mingw32-objdump -p "$f" | awk '/DLL Name/ {print $3}' | tee /dev/stderr |
+              grep -viE '^(kernel32|user32|msvcrt|SDL3|advapi32|shell32|gdi32|ole32|api-ms-win-.*)\.dll$' && exit 1 || true
+          done
+          cp README.md FOLDER_SETUP.md KNOWN_ISSUES.md CHANGELOG.md ASSUMPTIONS.md THIRD_PARTY.md LICENSE dist/I76-Port/
+          cp "$SDL3_LICENSE" dist/I76-Port/LICENSE-SDL3.txt
+          cd dist && zip -qr I76-Port-$VERSION-windows-x64.zip I76-Port && rm -rf I76-Port
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*.zip
+
+  macos:
+    needs: version
+    runs-on: macos-14   # Apple Silicon
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: SDL3
+        run: brew install sdl3 pkgconf
+
+      - name: Build
+        run: |
+          make -j$(sysctl -n hw.ncpu) all I76_VERSION=$VERSION
+          make i76 I76_VERSION=$VERSION
+
+      - name: Package (.app)
+        run: |
+          L=$(brew --prefix sdl3)/LICENSE.txt; [ -f "$L" ] && export SDL3_LICENSE=$L
+          sh scripts/macos_app.sh $VERSION
+          dist/I76-Port/I76-Port.app/Contents/MacOS/i76 -h || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/*.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, fedora, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" '
+            /^## / { if (on) exit; if ($2 == v) { on = 1; next } }
+            on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md." > notes.md
+          printf '\n> Very early work in progress: no menus yet, and you need your own copy of the game (FOLDER_SETUP.md).\n' >> notes.md
+          cat notes.md
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body_path: notes.md
+          prerelease: true

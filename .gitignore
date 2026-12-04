@@ -1,0 +1,10 @@
+build/
+*.o
+i76view.png
+i76.png
+.DS_Store
+dist/
+rpmbuild/
+*.zip
+*.deb
+*.rpm
