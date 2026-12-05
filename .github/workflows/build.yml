@@ -71,7 +71,7 @@ jobs:
 
       - name: Start the game (off-screen, no game data - it must report the missing folder)
         run: |
-          out=$(SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME=/tmp build/i76 2>&1 || true)
+          out=$(LD_LIBRARY_PATH=$SDL3_DIR/lib SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME=/tmp build/i76 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q "game folder was not found"
 
