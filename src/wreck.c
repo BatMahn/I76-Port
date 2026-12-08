@@ -3,6 +3,7 @@
  * (wreck.h says what is rebuilt; docs/DECOMP.md "Wrecks" has the addresses, ASSUMPTIONS.md the placeholders).
  */
 #include "wreck.h"
+#include "melee.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -11,7 +12,10 @@
 
 #include "bwd2.h"
 #include "defs.h"
+#include "fx.h"
+#include "debris.h"
 #include "game.h"
+#include "ground.h"
 
 #define NSLOT    10          /* the slots rebuilt: wheels 0 .. 5, driver 6, engine 7, suspension 8, brakes 9 */
 #define TABLE    251         /* 0x573490 .. 0x57387c */
@@ -220,6 +224,15 @@ wreck_sys *wreck_new(game *g)
     return w;
 }
 
+/* melee.c: the entity's slot holds a new car (0x462b90): its components as made */
+void wreck_vehicle_reset(game *g, int ent)
+{
+    wreck_sys *w = g->wreck;
+    if (!w || ent < 0 || ent >= w->n) return;
+    memset(&w->car[ent], 0, sizeof w->car[ent]);
+    if (g->ent[ent].scene_id >= 0 && g->ent[ent].has_car) car_setup(g, w, ent);
+}
+
 void wreck_free(wreck_sys *w)
 {
     if (!w) return;
@@ -352,6 +365,7 @@ static int comp_hit(game *g, int ent, int region, dmg_info *D, int may_kill, flo
     wcomp *c = &wc->c[slot];
     if (c->cls && c->hp) {
         int before = c->hp, sum0 = counted(D), gone = comp_damage(g, ent, c, D);
+        if (c->cls == C_WHEEL) debris_wheel(g, ent, slot, c->hp, c->hp_max);   /* 0x42bf90 -> 0x42c4b0 (debris.c) */
         if (w->trace)
             printf("  [%6.2f] %s: region %d, %s takes %d: %d -> %d of %d%s\n", g->time, g->ent[ent].def->name, region, slot_name(slot),
                    sum0 - counted(D), before, c->hp, c->hp_max, gone ? " (destroyed)" : "");
@@ -394,9 +408,12 @@ static void car_died(game *g, int ent)
     w->car[ent].timer = 10.0f;
     c->flags |= 0x80008000u;
     if (!(c->flags & 0x4000)) {
-        /* 0x42c580: the wreck. (The explosion, 0x4540d0 with the stock .XDF, the damaged look on every side, 0x42c4b0
+        /* 0x42c580: the wreck. (The explosion is fx.c's; the damaged look on every side, 0x42c4b0
          * level 4, the wheels coming off and the sounds are not rebuilt) */
         c->flags &= ~0x40u;
+        fx_car_wrecked(g, ent);                   /* fx.c: the explosion (0x4540d0, x1_carx1) */
+        debris_car_wrecked(g, ent);               /* debris.c: skins at level 4 (0x42c4b0), the tail (0x42b830) */
+        vsnd_car_died(g, ent, 0);                 /* vsnd.c: 0x4683c0(7), "vexplode.wav" */
         float a = (float)wrand(w) * 3.0518509e-05f * 2.0f + 2.0f;
         float b = (float)wrand(w) * 3.0518509e-05f + 1.0f;
         /* 0x476170 -> 0x476020(car, rand() % 4, a, b x 6, 1): a spin, and a hop of b x 6 (at most 20 up) */
@@ -408,6 +425,7 @@ static void car_died(game *g, int ent)
         c->inv_speed = c->speed > 0.0001f ? 1.0f / c->speed : 1e30f;
         c->flags |= DYN_AIRBORNE;
     }
+    if (c->flags & 0x4000) vsnd_car_died(g, ent, 1);   /* vsnd.c: 0x429eb0's 0x476440(ent, 1), the horn held down */
     e->dead = 1;                                  /* the entity's 0x200 */
     game_logf(g, c->flags & 0x4000 ? "destroyed: %s (the driver is dead)" : "destroyed: %s", e->def->name);
 }
@@ -417,7 +435,13 @@ void wreck_vehicle_damage(game *g, int ent, int region, dmg_info *D, int rest)
     wreck_sys *w = g->wreck;
     if (!w || ent < 0 || ent >= w->n || !w->car[ent].car || region < 0 || region > 6) return;
     while (rest) rest = comp_hit(g, ent, region, D, 1, (float)combat_health(g, ent));
-    if (g->ent[ent].car.flags & FLAG_DEAD) car_died(g, ent);
+    fx_car_damaged(g, ent);                       /* fx.c: 0x42d230, the smoke */
+    if (g->ent[ent].car.flags & FLAG_DEAD) {
+        int was = g->ent[ent].dead;
+        car_died(g, ent);
+        /* shell3: 0x429eb0's end - in a melee, a car the player's destroyed counts (0x4072e0) */
+        if (!was && g->melee && D && D->attacker >= 0 && D->attacker == g->player) melee_kill(g, ent);
+    }
 }
 
 int wreck_vehicle_health(const game *g, int ent, double *out)
@@ -469,6 +493,7 @@ static void surface_wear(game *g, int ent, float amount)
     static const int side[6] = { 0, 1, 1, 2, 2, 3 };   /* the jump table at 0x42a720 */
     int rest = combat_vehicle_armour(g, ent, side[region], &D);
     while (rest) rest = comp_hit(g, ent, region, &D, 0, 100.0f);
+    fx_car_damaged(g, ent);                       /* fx.c: 0x42d230, the smoke */
 }
 
 /* ---- structures ---- */
@@ -512,6 +537,7 @@ void wreck_part_rebuild(game *g, int ent, int k)
         memcpy(e->bound_centre, c, sizeof c);
         e->bound_radius = r;
     }
+    ground_rebuild(g->ground, g, ent);             /* 0x46b280 -> 0x4775c0 / 0x4774e0: the drivable surfaces again */
 }
 
 /* the object's parts out of sight: a flying piece's end (0x4257c0 / 0x41f4b0) */

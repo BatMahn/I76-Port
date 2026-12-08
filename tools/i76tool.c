@@ -64,6 +64,22 @@ static int cmd_msn(i76fs *fs, const char *name)
     for (int i = 0; i < f->nsound; i++) printf("    sound  %s\n", f->sound[i]);
     for (int i = 0; i < f->npath; i++)
         printf("    path   %-24s %d points, from %.0f %.0f\n", f->path[i].name, f->path[i].npoints, f->path[i].npoints ? f->path[i].pts[0] : 0, f->path[i].npoints ? f->path[i].pts[2] : 0);
+    if (getenv("I76_PATHS"))                     /* every point (x z) of every path */
+        for (int i = 0; i < f->npath; i++) {
+            printf("    path %d %s:", i, f->path[i].name);
+            for (int k = 0; k < f->path[i].npoints; k++) printf(" %.0f:%.0f", f->path[i].pts[3 * k], f->path[i].pts[3 * k + 2]);
+            printf("\n");
+        }
+    if (getenv("I76_ROADS"))                     /* every road: its type and the middle of every 10th cross-section */
+        for (int i = 0; i < m->nroad; i++) {
+            const msn_road *r = &m->road[i];
+            printf("    road %d type %u, %d points:", i, r->type, r->npoints);
+            for (int k = 0; k < r->npoints; k = k + 10 < r->npoints || k == r->npoints - 1 ? k + 10 : r->npoints - 1) {
+                const float *q = r->pts + 6 * k;
+                printf(" %.0f:%.0f", (q[0] + q[3]) * 0.5f, (q[2] + q[5]) * 0.5f);
+            }
+            printf("\n");
+        }
     msn_free(m);
     return 0;
 }

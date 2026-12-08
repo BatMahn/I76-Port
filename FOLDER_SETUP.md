@@ -22,6 +22,11 @@ I76-game/
 ├── ADDON/                   optional - loose files that replace the archive's (empty on the CD but for DUMMY.TXT)
 │   └── DUMMY.TXT
 │
+├── music/                   optional - your rip of the CD's music tracks (not on the CD as files; see "Music" below)
+│   ├── Track02.wav           the first song (track 01 is the data track: there is no Track01.wav)
+│   ├── Track03.wav
+│   └── ...  Track15.wav ...  one file per audio track, named by its track number on the disc
+│
 └── (the rest of the disc: AVI/, BUILDER/, DEMO/, DIRECTX/, DLL/, SP256/, I76.EXE, SETUP.EXE, *.HLP, *.DLL, ...
      - not used by the port, harmless to keep)
 ```
@@ -39,6 +44,31 @@ disc), copy the CD instead.
 
 If your edition came with a second disc, or you have the Nitro Pack or Arsenal, those have not been tried with the
 port yet (KNOWN_ISSUES.md).
+
+## Music
+
+The original game plays its music as **audio tracks on the CD** (CD audio - they are not files you can copy). Each
+mission names the track it starts with; the music then plays on through the tracks after it up to track 14, and when
+that run ends the game starts again from track 2 (within a minute). The port does the same with a rip of those tracks:
+
+1. Rip the CD's audio tracks with any CD ripper (Windows Media Player, iTunes / Music, EAC, `cdparanoia`, ...) **as
+   WAV** files.
+2. Make a folder called `music` inside `I76-game` (any case: `Music`, `MUSIC` work).
+3. Name each file after its **track number on the disc**: `Track02.wav`, `Track03.wav`, ... (`Track2.wav` and
+   `TRACK02.WAV` work too). Track 01 is the game's data, not music - there is no `Track01.wav`. Rippers that name
+   files `01 - Title.wav` or `Track 02.wav`: rename them to `TrackNN.wav` with the disc's track number.
+
+**WAV only.** FLAC, MP3 and Ogg files are not read (the port has no decoder for them and takes no third-party code
+for one); convert them to WAV first (for example `ffmpeg -i "02 song.flac" Track02.wav`). The WAVs can be 8, 16, 24
+or 32-bit PCM, mono or stereo, at any sample rate - a plain CD rip (16-bit stereo, 44,100 Hz) is what they normally are.
+
+Without a `music` folder the game simply plays without music. The music's volume is the original's default music
+level (3 of its scale, quieter than the effects); set the environment variable `I76_MUSIC_LEVEL` (0 - 20, 1 = off) for
+another. The game's console (and `i76sim`) prints a `music:` line saying which track a mission started, or why not.
+
+Which track each mission starts with (from the missions' files): T01 - T12 tracks 2 - 13, T13 3, T14 5, T15 2, T16 14,
+T17 4; training A01 7; scenarios S03 3, S04 4, S05 5, S07 7 (S01, S02 and S06 name the data track and have no music in
+the original either).
 
 ## Where the game looks for it
 

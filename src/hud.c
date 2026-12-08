@@ -16,6 +16,8 @@
 
 #include "bwd2.h"
 #include "defs.h"
+#include "radar.h"
+#include "radarcam.h"
 #include "tex.h"
 
 typedef struct { int w, h; uint8_t *p; } himg;   /* palette indices, rows top first */
@@ -58,8 +60,11 @@ struct hud {
     float   armour_scale[8];   /* 100 / starting value (0x425e50) */
     /* weapons panel */
     int     nslot, nweap;
-    int     wfamily[HUD_SLOTS], windex[HUD_SLOTS], wturret[HUD_SLOTS], wdiode[HUD_SLOTS];
+    int     wfamily[WG_WEAPONS], windex[WG_WEAPONS];   /* by the car's weapon (combat.c's order) */
+    int     wdiode[HUD_SLOTS];
     int     digit[HUD_SLOTS][4];  /* 0x4dc258 / 0x4dc270 / 0x4dc288 / 0x4dc2a0: what each counter wheel shows */
+    int     row_weapon[HUD_SLOTS], row_turret[HUD_SLOTS];   /* radar: the panel's rows are the weapon groups (0x4561f0) */
+    int     row_on[HUD_SLOTS];    /* the label drawn: 1 "_on", 0 "_off", -1 none */
     /* radar (0x41ff50: range 1, on; 0x41fff0: sweep record, 29 steps to the turn) */
     int     range, sweep, sweep_prev, steps, radar_drawn;
     double  sweep_time;
@@ -67,6 +72,7 @@ struct hud {
     int     ncon;
     uint8_t ramp[256];        /* 0x50a4d8 (0x41fcf0) */
     himg    radar;            /* this frame's radar picture */
+    struct radarcam *rcam;    /* radarcam.c: 0x4210b0's view through the turret gun */
     int     have_radar;
     uint32_t seed;            /* MSVC rand(), for the panels' housings (0x4561f0, 0x42dfc0) */
     int     ok_vdf;
@@ -270,7 +276,10 @@ static const struct { const char *suffix; int lo, hi; } part_state[5] = {
 /* the weapon diodes' (0x4db480): off, green, yellow, red, drk with the same ranges */
 static const char *const diode_name[5] = { "3off", "3green", "3yellow", "3red", "3drk" };
 
-/* 0x4569b0's name tables (0x4db498 off, 0x4db738 on; turrets 0x4db9d8 ...): by 7 x family + index */
+/* 0x4569b0(family, index, turret, on)'s name tables, 16-byte names by 7 x family + index: 0x4db498 off, 0x4db738 on,
+ * 0x4db9d8 a turret's off, 0x4dbc78 a turret's on (each name ends "_off" / "_on"); NULL for an empty entry (0x496df0:
+ * the first letter not alphanumeric) and outside family 2 .. 6, index .. 7 (index 7 would read the next family's
+ * first name: no weapon has it) */
 static const char *dymo_base(int family, int index, int turret)
 {
     static const char *const fixed[7][7] = {
@@ -281,8 +290,16 @@ static const char *dymo_base(int family, int index, int turret)
         { "flame", "gaslaunchr", "napalm", "pyro_tonic", 0, 0, 0 },
         { "oilslick", "smokescrn", "caltrops", "landmines", "bloxdroppr", "firedroppr", "car_eraser" },
     };
-    if (turret || family < 2 || family > 6 || index < 0 || index > 6) return NULL;
-    return fixed[family][index];
+    static const char *const turrets[7][7] = {
+        { 0 }, { 0 },
+        { "30cal_trt", "50cal_trt", "762_trt", "20mm_trt", "25mm_trt", "30mm_trt", "hades_trt" },
+        { 0 },
+        { "fr_trt", "aim_trt", "dr_trt", "cherub_trt", 0, 0, 0 },
+        { "flame_trt", "gas_trt", "napalm_trt", "pyro_trt", 0, 0, 0 },
+        { 0 },
+    };
+    if (family < 2 || family > 6 || index < 0 || index > 6) return NULL;
+    return turret ? turrets[family][index] : fixed[family][index];
 }
 
 hud *hud_new(game *g)
@@ -308,15 +325,14 @@ hud *hud_new(game *g)
         h->armour_scale[k] = vcf.armour[k] ? 100.0f / (float)vcf.armour[k] : 0;
         h->armour_scale[4 + k] = vcf.chassis[k] ? 100.0f / (float)vcf.chassis[k] : 0;
     }
-    for (int k = 0; k < vcf.nweapon && h->nweap < HUD_SLOTS; k++) {   /* combat.c's order: the WEPN chunks that load */
+    for (int k = 0; k < vcf.nweapon && h->nweap < WG_WEAPONS; k++) {   /* combat.c's order: the WEPN chunks that load */
         size_t l3 = 0;
         gdf_def gd;
         uint8_t *d3 = i76fs_read(g->fs, vcf.weapon[k].gdf, &l3);
         if (!d3 || gdf_load(d3, l3, &gd)) { free(d3); continue; }
         free(d3);
         h->wfamily[h->nweap] = (int)gd.family;
-        h->windex[h->nweap] = gd.index >= 10 ? (int)gd.index - 10 : (int)gd.index;
-        h->wturret[h->nweap] = gd.index >= 10;
+        h->windex[h->nweap] = gd.index >= 10 ? (int)gd.index - 10 : (int)gd.index;   /* T+0x50 (index - 10 for a turret) */
         h->nweap++;
     }
     if (!h->ntab) { hud_free(h); return NULL; }
@@ -342,32 +358,50 @@ static void build(hud *h, const game *g, int lo)
     for (int i = 0; i < 7; i++) h->comp_last[i] = -1;   /* 0x54fa20 */
     h->gear_last = -1;                                   /* 0x54f950 */
     h->compass_last = -500.0f;                           /* 0x5501a0 */
-    /* the weapons panel (0x4561f0): per row, a housing picked at random (rand() / 32767 x 5: 0 .. 5, where 5 names
-     * no piece of art and draws nothing), then the weapon's diode, label and counter */
+    /* the weapons panel (0x4561f0): a row per weapon group (set +0x50 of them, groups 0 .. 4 in 0x454c20's order:
+     * row k is group k, hardpoint<k+1>_fire), each a housing picked at random (rand() / 32767 x 5: 0 .. 5, where 5
+     * names no piece of art and draws nothing), then for a group with a weapon its diode, label and counter */
     const char *bkmap = lo ? "zbk_320.map" : "zbk_.map";
     char dst[24], src[24];
-    int ammo[HUD_SLOTS] = { 0 };
-    char names[HUD_SLOTS][17];
-    int n = combat_weapons(g, g->player, names, ammo, HUD_SLOTS);
-    h->nslot = HUD_SLOTS;
+    int ammo[WG_WEAPONS] = { 0 };
+    char names[WG_WEAPONS][17];
+    int n = combat_weapons(g, g->player, names, ammo, WG_WEAPONS);
+    combat_gun gun[WG_WEAPONS];
+    int ng = combat_guns(g, g->player, gun, WG_WEAPONS);
+    for (int k = 0; k < ng; k++) {   /* the weapons as combat.c has them (the type's family, T+0x54, and index, T+0x50) */
+        h->wfamily[k] = gun[k].family;
+        h->windex[k] = gun[k].index >= 10 ? gun[k].index - 10 : gun[k].index;
+    }
+    if (ng > 0) h->nweap = ng;
+    wgroup_set ws;
+    if (g->wgroup.built) ws = g->wgroup;
+    else wgroup_build(g, &ws);   /* (the panel is set up before the first frame has made the groups) */
+    h->nslot = ws.ngroups < HUD_SLOTS ? ws.ngroups : HUD_SLOTS;
+    for (int k = 0; k < HUD_SLOTS; k++) { h->row_weapon[k] = -1; h->row_turret[k] = 0; h->row_on[k] = -1; }
     for (int k = 0; k < h->nslot; k++) {
         int r = (int)((float)msrand(h) * 3.05185e-05f * 5.0f);
         snprintf(dst, sizeof dst, "%s%d", nm(h, "3bracket_"), k + 1);
         snprintf(src, sizeof src, "%s%d", nm(h, "3housing"), r + 1);
         put(h, &h->bk, bkmap, dst, src);
-        if (k >= n || k >= h->nweap) continue;
+        int wk = ws.g[k].weapon;
+        if (wk < 0 || wk >= n || wk >= h->nweap) continue;
+        h->row_weapon[k] = wk;
+        h->row_turret[k] = ws.facing[wk] == 4;   /* W+0x4c == 4 */
         /* 0x456c10: the diode by the weapon's hit points in percent (the port's weapons take no damage: 100) */
         h->wdiode[k] = 0;
         snprintf(dst, sizeof dst, "%s%d", nm(h, "3diode_"), k + 1);
         put(h, &h->bk, bkmap, dst, nm(h, diode_name[0]));
-        /* 0x4569b0: the label, "on" for the selected weapon */
-        const char *base = dymo_base(h->wfamily[k], h->windex[k], h->wturret[k]);
+        /* 0x4569b0: the label, "_on" when the weapon's group (W+0x14) is one of the selection's first five */
+        int on = 0;
+        for (int s = 0; s < 5; s++) on |= ws.sel[s] >= 0 && ws.sel[s] == ws.group_of[wk];
+        const char *base = dymo_base(h->wfamily[wk], h->windex[wk], h->row_turret[k]);
         if (base) {
             snprintf(dst, sizeof dst, "%s%d", nm(h, "3dymo_"), k + 1);
-            snprintf(src, sizeof src, "%s%s%s", h->lo ? "3" : "", base, k == 0 ? "_on" : "_off");
+            snprintf(src, sizeof src, "%s%s%s", h->lo ? "3" : "", base, on ? "_on" : "_off");
             put(h, &h->bk, bkmap, dst, src);
+            h->row_on[k] = on;
         }
-        int a = ammo[k];
+        int a = ammo[wk];
         h->digit[k][0] = a % 10; h->digit[k][1] = a / 10 % 10; h->digit[k][2] = a / 100 % 10; h->digit[k][3] = a / 1000 % 10;
         static const char *const wheel[4] = { "3num_ones_", "3num_tens_", "3num_hunds_", "3num_thous_" };
         for (int w = 0; w < 4; w++) {   /* 0x456cf0 with its last argument 1: draw what the wheel holds */
@@ -393,6 +427,7 @@ void hud_free(hud *h)
     for (int i = 0; i < h->ntab; i++) free(h->tab[i].el);
     free(h->tab);
     img_free(&h->sy); img_free(&h->cm); img_free(&h->gear); img_free(&h->bk); img_free(&h->bks); img_free(&h->radar);
+    radarcam_free(h->rcam);
     free(h);
 }
 
@@ -432,62 +467,62 @@ static void systems(hud *h, const game *g)
         }
 }
 
-/* 0x4202d0 (the contacts) and the sweep of 0x4208f0 */
-static void radar_tick(hud *h, const game *g)
+/* the contacts (radar.c: 0x4202d0) and the sweep of 0x4208f0. Returns 1 when the picture is to be painted again: the
+ * sweep stepped, or a target is held (0x4208f0's target path paints every frame) */
+static int radar_follow(hud *h, const game *g)
 {
-    const game_entity *pl = &g->ent[g->player];
+    radar_state *r = g->radar;
     double now = g->time;
-    /* the contacts: vehicles (class 1, 8, 9: 0x42e660) other than the player's, alive with the engine running
-     * (0x42d340), within 600 (0x4d3a4c) on the ground plane; across and ahead of the player's car by its heading
-     * (0x42e440: atan2 of the forward row's x and z) */
-    float hd = atan2f(pl->fwd[0], pl->fwd[2]);
-    if (hd < 0) hd += 6.2831853f;
-    float sn = sinf(hd), cs = cosf(hd);
-    contact old[HUD_CONTACTS];
-    int nold = h->ncon;
-    memcpy(old, h->con, sizeof old);
     h->ncon = 0;
-    for (int i = 0; i < g->nent && h->ncon < HUD_CONTACTS; i++) {
-        const game_entity *e = &g->ent[i];
-        if (i == g->player || !e->def || !e->has_car) continue;
-        if (e->def->cls != 1 && e->def->cls != 8 && e->def->cls != 9) continue;
-        if (e->dead || !(e->car.flags & DYN_ENGINE_ON)) continue;
-        float dx = e->pos[0] - pl->pos[0], dz = e->pos[2] - pl->pos[2];
-        if (dx * dx + dz * dz >= 600.0f * 600.0f) continue;
-        contact c = { .ent = i, .age = 0x69, .next_age = 0 };   /* a new blip starts faded (0x420602) */
-        for (int k = 0; k < nold; k++)
-            if (old[k].ent == i) { c = old[k]; break; }
-        c.x = cs * dx - sn * dz;
-        c.z = sn * dx + cs * dz;
-        c.dist = sqrtf(dx * dx + dz * dz);
-        /* fading: 3 rows of the ramp a second, up to 0x69 (0x4204bd) */
-        if (!(now < c.next_age)) {
-            while (c.next_age < now) {
-                c.next_age += 1.0f;
-                if (c.age < 0x69) c.age += 3;
-            }
-        }
-        h->con[h->ncon++] = c;
+    if (!r || !r->built) return 0;
+    h->range = r->range;
+    for (int k = 0; k < r->ncon && h->ncon < HUD_CONTACTS; k++) {
+        const radar_contact *c = &r->con[k];
+        contact *o = &h->con[h->ncon++];
+        o->ent = c->ent;
+        o->x = c->x;
+        o->z = c->z;
+        o->dist = c->dist;
+        o->next_age = c->next_age;
+        o->age = c->age;
     }
-    /* the sweep: one step of 30 every 0.2 s of game time (0x420d04, table 0x50a5e0) */
-    h->sweep_prev = h->sweep;
-    if (!(now < h->sweep_time)) {
+    float step = 6.2831853f / (float)h->steps;
+    int tk = r->target >= 0 && (r->flags & 0x10) ? -1 : -2;
+    for (int k = 0; tk == -1 && k < r->ncon; k++)
+        if (r->con[k].ent == r->target) tk = k;
+    if (tk >= 0) {
+        /* 0x420996, a target held: the sweep's frame is the target's bearing, atan2(x, z) in 0 .. 2 pi x 30 / 2 pi
+         * (4.77465), kept in 0 .. 29; the frame before (+8) is left as the last free-running step set it */
+        float a = atan2f(r->con[tk].x, r->con[tk].z);
+        if (a < 0) a += 6.2831853f;
+        int f = (int)(a * 4.77465f);
+        if (f >= 30) f -= 30;
+        else if (f < 0) f += 30;
+        h->sweep = f;
+    } else {
+        /* 0x420d04: one step of the table 0x50a5e0 every 0.2 s of game time; nothing at all before the time */
+        if (now < h->sweep_time) return !h->have_radar;
+        h->sweep_prev = h->sweep;
         while (h->sweep_time < now) {
             h->sweep_time += 0.2f;
             h->sweep = h->sweep == 29 ? 0 : h->sweep + 1;
         }
     }
-    /* a blip whose bearing lies between the last step's angle and this one's lights up (0x420bb1): angles are the
-     * step x 2 pi / 29 (the record's +4), taken to (-pi, pi] */
-    float step = 6.2831853f / (float)h->steps;
+    /* 0x420bb1 / 0x420f3c: a contact whose bearing lies between the frame before's angle and this one's (frame x
+     * 2 pi / 29, the record's +4, taken to (-pi, pi]) and that is not the target lights up (fade row 0, in the
+     * radar's own record: it fades from there, 0x4204bd); CRADAR.WAV is not played by the port */
     float a1 = (float)h->sweep * step, a0 = (float)h->sweep_prev * step;
     if (a1 > 3.14159265f) a1 -= 6.2831853f;
     if (a0 > 3.14159265f) a0 -= 6.2831853f;
     for (int k = 0; k < h->ncon; k++) {
         contact *c = &h->con[k];
         float a = atan2f(c->x, c->z);
-        if (!(a < a0) && !(a1 < a)) c->age = 0;
+        if (!(a < a0) && !(a1 < a) && c->ent != r->target) {
+            c->age = 0;
+            r->con[k].age = 0;
+        }
     }
+    return 1;
 }
 
 /* the radar's picture this frame (0x4208f0, normal path): the sweep frame of zradf000.tmt, the range lamp, the
@@ -571,13 +606,28 @@ void hud_tick(hud *h, const game *g)
     gauges(h, g);
     /* the ammunition counters (0x455d90 -> 0x456cf0 with 0): a wheel that differs from the count steps back one */
     if (h->have_bk) {
-        int ammo[HUD_SLOTS] = { 0 };
-        char names[HUD_SLOTS][17];
-        int n = combat_weapons(g, g->player, names, ammo, HUD_SLOTS);
+        int ammo[WG_WEAPONS] = { 0 };
+        char names[WG_WEAPONS][17];
+        int n = combat_weapons(g, g->player, names, ammo, WG_WEAPONS);
         static const char *const wheel[4] = { "3num_ones_", "3num_tens_", "3num_hunds_", "3num_thous_" };
-        char dst[24];
-        for (int k = 0; k < n && k < h->nweap; k++) {
-            int want[4] = { ammo[k] % 10, ammo[k] / 10 % 10, ammo[k] / 100 % 10, ammo[k] / 1000 % 10 };
+        char dst[24], src[24];
+        for (int k = 0; k < h->nslot; k++) {
+            int wk = h->row_weapon[k];
+            if (wk < 0 || wk >= n) continue;
+            /* the labels as 0x457a30 / 0x457df0 / 0x458030 redraw them when the selection changes (row = group):
+             * "_off" for a group dropped, "_on" for one added */
+            if (g->wgroup.built && h->row_on[k] >= 0) {
+                int on = 0;
+                for (int s = 0; s < 5; s++) on |= g->wgroup.sel[s] >= 0 && g->wgroup.sel[s] == g->wgroup.group_of[wk];
+                const char *base = dymo_base(h->wfamily[wk], h->windex[wk], h->row_turret[k]);
+                if (on != h->row_on[k] && base) {
+                    snprintf(dst, sizeof dst, "%s%d", nm(h, "3dymo_"), k + 1);
+                    snprintf(src, sizeof src, "%s%s%s", h->lo ? "3" : "", base, on ? "_on" : "_off");
+                    put(h, &h->bk, h->lo ? "zbk_320.map" : "zbk_.map", dst, src);
+                    h->row_on[k] = on;
+                }
+            }
+            int want[4] = { ammo[wk] % 10, ammo[wk] / 10 % 10, ammo[wk] / 100 % 10, ammo[wk] / 1000 % 10 };
             for (int w = 0; w < 4; w++) {
                 if (want[w] == h->digit[k][w]) continue;
                 if (--h->digit[k][w] == -1) h->digit[k][w] = 9;
@@ -586,9 +636,19 @@ void hud_tick(hud *h, const game *g)
             }
         }
     }
-    radar_tick(h, g);
-    /* 0x420d04: the radar's picture is painted again only when the sweep steps */
-    if (!h->have_radar || h->sweep != h->sweep_prev) radar_paint(h);
+    /* 0x4208f0 with the radar camera on (radarcam.c: target, flag 2, a turret's matrix, zradmask.map): 0x4210b0 only */
+    if (radarcam_active(g) && h->ok_vdf) {   /* (h->ramp is made by the first hud_draw) */
+        const himg *mask = get_img(h, "zradmask");
+        if (!h->have_radar) radar_paint(h);
+        if (!h->rcam) h->rcam = radarcam_new();
+        if (h->have_radar && mask &&
+            radarcam_paint(h->rcam, g, h->pal, h->ramp, mask->p, mask->w, mask->h, h->radar.p, h->radar.w, h->radar.h)) {
+            h->radar_drawn = 0;
+            return;
+        }
+    }
+    /* the radar's picture is painted again when the sweep steps, every frame while a target is held */
+    if (radar_follow(h, g) || !h->have_radar) radar_paint(h);
 }
 
 /* ---- drawing ---- */
@@ -766,6 +826,7 @@ void hud_draw(hud *h, const game *g, swr_target *t, int screen)
     if (!t) return;
     if (screen == HUD_NOTEPAD) { draw_notepad(h, g, t); return; }
     if (screen == HUD_MAP) { draw_map(h, g, t); return; }
+    if (screen != HUD_TEXT) {
     /* 0x4279c0: the nine pieces at their places */
     char name[32];
     if (!h->have_radar) radar_paint(h);
@@ -779,6 +840,7 @@ void hud_draw(hud *h, const game *g, swr_target *t, int screen)
         const int *L = layout[mode][k];
         if (L[0]) blit(h, t, piece[k], L[1], L[2], L[3], L[4], 1);
         else blit(h, t, piece[k], L[1], L[2], 0, 0, 1);
+    }
     }
     /* the port's: the script's messages and the mission's end, as game_hud draws them, below the radar */
     if (g->font) {
@@ -828,4 +890,24 @@ void hud_get_state(const hud *h, hud_state *o)
             o->contact_py[n] = 119 - ((int)(fz * 52.0f) + 0x39);   /* top-down, in the 120-row picture */
         }
     }
+}
+
+const uint8_t *hud_panel(const hud *h, const char *tex, int *w, int *hgt)
+{
+    if (!h || !h->ok_vdf) return NULL;
+    const himg *m = NULL;
+    char want[16];
+    snprintf(want, sizeof want, "%s", tex);
+    char *dot = strchr(want, '.');
+    if (dot) *dot = 0;
+    if (!strcmp(want, h->lo ? "zsy_320" : "zsy_") && h->have_sy) m = &h->sy;
+    else if (!strcmp(want, h->lo ? "zcm_320" : "zcm_") && h->have_cm) m = &h->cm;
+    else if (!strcmp(want, "zgear101") && h->have_gear) m = &h->gear;
+    else if (!strcmp(want, h->lo ? "zbk_320" : "zbk_") && h->have_bk) m = &h->bk;
+    else if (!strcmp(want, h->lo ? "zbks_320" : "zbks_") && h->have_bks) m = &h->bks;
+    else if (!strcmp(want, "zradf000") && h->have_radar) m = &h->radar;
+    if (!m || !m->p) return NULL;
+    *w = m->w;
+    *hgt = m->h;
+    return m->p;
 }

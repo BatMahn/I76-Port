@@ -20,6 +20,7 @@ typedef struct {
 typedef struct {
     float cx, cz, r;            /* 0x424250: the collision record's sphere, in x and z */
     int first, count;           /* its faces in the ground's face array, in list order */
+    int ent;                    /* the game entity (ground_rebuild) */
 } gstruct;
 
 struct ground {
@@ -87,6 +88,31 @@ static int add_part(ground *gr, const scene_part *pt)
     return 0;
 }
 
+/* 0x4774e0 / 0x477510: an object's surface list - depth first through its parts, each part's faces put in front, so
+ * the last part's come first; for a bridge (class 12) only parts of class 13. Appended to the face array; its
+ * sphere from the object's present bounds. -1 when out of memory */
+static int add_object(ground *gr, const game *g, int ent, gstruct *s)
+{
+    const game_entity *e = &g->ent[ent];
+    uint32_t cls = e->def->cls;
+    float centre[3], radius;
+    s->first = gr->nface;
+    s->count = 0;
+    s->ent = ent;
+    if (scene_object_bounds(g->scn, e->scene_id, centre, &radius)) return 0;
+    for (int k = scene_object_models(g->scn, e->scene_id) - 1; k >= 0; k--) {
+        scene_part pt;
+        if (scene_object_piece(g->scn, e->scene_id, k, &pt) || !part_meshed(cls, &pt)) continue;
+        if (cls == 12 && pt.cls != 13) continue;
+        if (add_part(gr, &pt)) return -1;
+    }
+    s->count = gr->nface - s->first;
+    s->cx = e->pos[0] + e->right[0] * centre[0] + e->up[0] * centre[1] + e->fwd[0] * centre[2];
+    s->cz = e->pos[2] + e->right[2] * centre[0] + e->up[2] * centre[1] + e->fwd[2] * centre[2];
+    s->r = radius;
+    return 0;
+}
+
 ground *ground_new(game *g)
 {
     ground *gr = calloc(1, sizeof *gr);
@@ -97,27 +123,28 @@ ground *ground_new(game *g)
     for (int i = g->nent - 1; i >= 0; i--) {
         const game_entity *e = &g->ent[i];
         uint32_t cls = e->def->cls;
-        float centre[3], radius;
         if (e->has_car || e->vehicle || e->scene_id < 0 || cls < 11 || cls > 13) continue;   /* 0x477600 */
-        if (scene_object_bounds(g->scn, e->scene_id, centre, &radius)) continue;
         gstruct *s = &gr->st[gr->nst];
-        s->first = gr->nface;
-        /* 0x477510: depth first through the object's parts, each part's faces put in front - the last part's
-         * come first; for a bridge (class 12) only parts of class 13 */
-        for (int k = scene_object_models(g->scn, e->scene_id) - 1; k >= 0; k--) {
-            scene_part pt;
-            if (scene_object_piece(g->scn, e->scene_id, k, &pt) || !part_meshed(cls, &pt)) continue;
-            if (cls == 12 && pt.cls != 13) continue;
-            if (add_part(gr, &pt)) { ground_free(gr); return NULL; }
-        }
-        s->count = gr->nface - s->first;
+        if (add_object(gr, g, i, s)) { ground_free(gr); return NULL; }
         if (!s->count) continue;                          /* 0x4774e0: an empty list is not kept */
-        s->cx = e->pos[0] + e->right[0] * centre[0] + e->up[0] * centre[1] + e->fwd[0] * centre[2];
-        s->cz = e->pos[2] + e->right[2] * centre[0] + e->up[2] * centre[1] + e->fwd[2] * centre[2];
-        s->r = radius;
         gr->nst++;
     }
     return gr;
+}
+
+void ground_rebuild(ground *gr, game *g, int ent)
+{
+    /* 0x46b280 after a part's state changed (0x430900 ...): 0x4775c0 frees the object's surface list, 0x4774e0 builds
+     * it again from the parts' new meshes (0x46b480 -> 0x46b830 -> 0x478e70) and the record's sphere is set again
+     * (0x42eb90 / 0x42e9f0). Only an object already on the list at 0x5773bc is asked (0x477200 put it there at its
+     * creation, and nothing else does); its old faces stay unused in the arrays */
+    for (int i = 0; gr && i < gr->nst; i++)
+        if (gr->st[i].ent == ent) {
+            gstruct s;
+            if (add_object(gr, g, ent, &s)) return;       /* out of memory: the old list stays */
+            gr->st[i] = s;
+            return;
+        }
 }
 
 void ground_free(ground *gr)

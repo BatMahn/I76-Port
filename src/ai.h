@@ -31,9 +31,18 @@
  * ground (0x412030), runs along one road reduced to their ends (0x410e40) and then replaced by that road's own
  * lane points, 2.45 units in from its right-hand edge (0x4116a0, 0x411310, 0x410b20).
  *
+ *     17       a collision coming: swerve or pick other controls by trying them on the look ahead
+ *              (0x418df0 / 0x418e70 / 0x418ee0 push it from every row the table 0x4a9400 has them on, combat rows
+ *              included; 0x419070, 0x419210, 0x419410; 0x416ef0 picks; 0x418a50 -> 18)
+ *     19       backing out is blocked too: the other way at full throttle for 1.5 s (0x418b60 -> 19; 0x418ce0,
+ *              0x418d70, 0x418d80)
+ * with the look ahead 0x416a80: the car's own dynamics core one frame on with the controls tried (0x473590), then
+ * the ground along its way (0x415080: the terrain alone, 0x491f00 and 0x48e280, as the original), the cars near it
+ * (0x415da0) and the buildings in front (0x4158c0); and the check that the car is stuck against something (0x415690).
+ *
  * Combat - attack (row 6) and what it pushes (7, 20, 21, 28, 29), firing (0x40f410) and nearestEnemy - is in
- * ai_combat.c (ai_combat.h). NOT rebuilt yet (ASSUMPTIONS.md has the list): the behaviours that see a collision
- * coming (17, and 19 on top of 18), so cars do not avoid anything; the search's shortcut along one road (0x412a00) and its ninth neighbour (links, 0x4100a0)
+ * ai_combat.c (ai_combat.h). NOT rebuilt yet (ASSUMPTIONS.md has the list): the look ahead's projectile part
+ * (0x4163d0); the search's shortcut along one road (0x412a00) and its ninth neighbour (links, 0x4100a0)
  * with the route pass that goes with links (0x411a20); roads that close on themselves (0x4110f0).
  */
 #ifndef I76_AI_H
@@ -83,9 +92,20 @@ typedef struct ai_car {
     /* backing out (behaviour 18) */
     float traction[4];            /* +0x9d58: the last four frames' largest throttle the tyres would take */
     float back_steer;             /* +0x9d20: the wheel when it began */
-    float back_until;             /* +0x9d34 */
+    float back_until;             /* +0x9d34: when 16 / 17 / 18 / 19 end ("clsnTime"); the look ahead also leaves
+                                   * a duration here (0x416a80), which 17's enter turns into a time */
     float back_heading;           /* +0x9d38 */
     float back_height;            /* +0x9d3c */
+    /* seeing a collision coming (behaviours 17, 19: 0x416a80 and what it calls) */
+    float hurt_time;              /* +0x9d00: when the car was last hurt (0x40fc80, from the damage code: combat.c
+                                   * notify); goto's search frame sets it to -10 (0x41d4a0) */
+    int   avoid_wait;             /* +0x9d18: 17's run skips one frame after it chose */
+    float avoid_speed;            /* +0x9d1c: the speed when 17 began (written, not read) */
+    float avoid_since;            /* +0x9d24: when 17 began */
+    float ttc;                    /* +0x9d28: the look ahead's time to the hit (closest approach) */
+    int   hit;                    /* +0x9d2c: what it would hit: entity index, -1 nothing or the ground */
+    float hit_kind;               /* +0x9d30: 1 a car or a building was seen, 0 not */
+    float reach_lo[3], reach_hi[3]; /* +0x9d40, +0x9d4c: this frame's reach in x and z (0x409020; y not written) */
     int   searching;              /* this car has nodes in the shared search */
     /* combat (ai_combat.c) */
     float until;                  /* +0xa82c: the combat row's time limit (timeUp) and row 28's next change */
@@ -119,6 +139,8 @@ void ai_car_ready(struct game *g, int ent);
 void ai_set_skill(ai_car *a, int driving, int shooting);
 /* 0x40cc10. target: entity index or -1 */
 void ai_order(struct game *g, int ent, int target, int behaviour);
+/* the start of the drivers' frame (0x409020, before the script runs): every car's reach (+0x9d40) */
+void ai_frame_begin(struct game *g);
 /* the end of the drivers' frame (0x409020's tail): drops a search nobody asked for this frame */
 void ai_frame_end(struct game *g);
 #endif

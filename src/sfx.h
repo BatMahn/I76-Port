@@ -34,6 +34,7 @@
  */
 #ifndef I76_SFX_H
 #define I76_SFX_H
+#include "vsnd.h"
 
 struct game;
 typedef struct sfx_sys sfx_sys;
@@ -53,4 +54,13 @@ int sfx_event(struct game *g, int kind, int ent);
 void sfx_siren(struct game *g, int ent, int on);
 /* 0x466b70: once a frame, after the game has moved */
 void sfx_frame(struct game *g, float dt);
+/* 0x467260 with parameters of type 1: looped until stopped */
+int sfx_play_loop(struct game *g, const char *name, int ent);
+/* 0x468640 at a place: an effect's sound (0x45c950), loud and left where it started */
+int sfx_play_at(struct game *g, const char *name, const float at[3]);
+/* 0x467770 + 0x467480: the active sound of that name at the object let go */
+void sfx_stop(struct game *g, const char *name, int ent);
+/* vsnd.c's state, and whether I76_SFX tracing is on */
+struct vsnd *sfx_vehicles(struct game *g);
+int sfx_trace(const struct game *g);
 #endif

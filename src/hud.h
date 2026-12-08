@@ -25,7 +25,9 @@
 
 typedef struct hud hud;
 
-enum { HUD_DRIVING = 0, HUD_NOTEPAD = 1, HUD_MAP = 2 };
+enum { HUD_DRIVING = 0, HUD_NOTEPAD = 1, HUD_MAP = 2,
+       HUD_TEXT = 3 };   /* dash.c: no gauges, only the port's message lines - the 3D dashboard or an outside view (0x407550
+                          * calls 0x4279c0 only in a cockpit view, and with 0x5e14d8 set that draws the 3D dashboard) */
 
 /* the player's display; NULL when the mission has no player car or the art is missing (draw game_hud instead) */
 hud *hud_new(game *g);
@@ -43,4 +45,9 @@ typedef struct {
     int   ncontact, contact_ent[16], contact_px[16], contact_py[16], contact_age[16];   /* px, py: in the radar picture, -1 outside */
 } hud_state;
 void hud_get_state(const hud *h, hud_state *out);
+/* dash.c: the live picture of a panel a 3D dashboard face names - "zsy_", "zcm_", "zgear101", "zbk_", "zbks_" (or their
+ * "_320" names) and "zradf000" (the radar) - upright, rows top first. In the original these bitmaps are the faces'
+ * textures themselves (0x426410 finds the parts by them, 0x4819f0 / 0x481420 paint into them). NULL if the hud does
+ * not paint that one at its present resolution */
+const uint8_t *hud_panel(const hud *h, const char *tex, int *w, int *hgt);
 #endif

@@ -23,6 +23,7 @@
 #include "scene.h"
 #include "snd.h"
 #include "sfx.h"
+#include "wgroup.h"
 #include "wreck.h"
 
 #define GAME_STEP_MAX   0.05f    /* 0x429c70: the step handed to the vehicle code is capped at 0x3d4ccccd */
@@ -50,8 +51,12 @@ typedef struct {
 /* the original's digital controls (INPUT.MAP: throttle_up / throttle_down / steer_right / steer_left / e_brake) and
  * its gear selector keys (shift_up, shift_down, reverse_direction: act once per press) */
 #define GAME_TRACE_SLOTS 8192
-typedef struct { int up, down, right, left, ebrake, shift_up, shift_down, reverse; int any_key; /* a key went down this frame */
-                 unsigned fire; /* the port's control: bit k holds the trigger of the player's k-th weapon (combat.h) */ } game_input;
+typedef struct game_input { int up, down, right, left, ebrake, shift_up, shift_down, reverse; int any_key; /* a key went down this frame */
+                 unsigned fire; /* the port's control: bit k holds the trigger of the player's k-th weapon (combat.h) */
+                 /* input.h: the analog throttle / steer (16.16, used while none of the four keys is held: 0x481d77) and
+                  * the weapon functions (0x455d90: wgroup.h) */
+                 int throttle_axis, steer_axis, weapon_fire, weapon_cycle, weapon_link, hardpoint_fire[5];
+                 int horn, start_engine; /* honk_horn held, start_engine pressed (0x481d00: vsnd.h) */ } game_input;
 
 typedef struct game {
     i76fs       *fs;
@@ -65,8 +70,12 @@ typedef struct game {
     int          autopilot;      /* testing: entity index a driver makes the player's car follow, or -1 */
     int          collisions;     /* pairs of objects that have touched so far */
     float        autopilot_gap;  /* testing: where it holds the car, along the target's length (-12: behind) */
+    int          autopilot_attack; /* testing: the driver is told to attack the target (AI_ATTACK) instead of follow */
+    int          autopilot_path; /* testing: script path the driver given the player's car drives (goto), or -1 */
+    float        autopilot_speed; /* testing: goto's speed for it */
     ai_world     ai;             /* the drivers' shared state */
     int         *script_ent;     /* the script's entity table -> ent index, -1 unresolved */
+    int          nscript, script_cap;   /* its rows (the mission's own, then those actions add: stab.h) and room */
     double       time;           /* seconds since the mission began */
     /* objectives: the notepad file's lines */
     int          nobjective;
@@ -94,15 +103,31 @@ typedef struct game {
     struct ground *ground;      /* drivable structure surfaces (ground.c, 0x5773bc) */
     sfx_sys     *sfx;           /* placed sounds (sfx.c) */
     wreck_sys   *wreck;         /* cars' insides and deaths, destroyed parts, flying signs (wreck.c) */
+    struct fx_sys *fx;          /* explosions and the other .XDF effects (fx.c) */
+    struct debris_sys *debris;  /* damage skins, debris, muzzle flashes (debris.c) */
+    wgroup_set   wgroup;        /* the player's weapon groups (wgroup.h: 0x455d90) */
+    struct radar_state *radar;  /* the player's radar: contacts and target (radar.h: 0x4202d0) */
+    struct hands *hands;        /* dash.c's driver's arms (hands.h), NULL without a cockpit: the hand guns (handgun.h) */
+    struct special_set *special; /* the player's specials (special.h: vehicle +0x3ec .. +0x3f4), made at the first use */
+    struct melee *melee;        /* single-player melee (melee.h), NULL in other missions */
+    struct sact_sys *sact;      /* sact.c: gates, structures' destroy, helicopters' height, artillery, cameras */
 } game;
 
 /* NULL on failure with the reason in err */
 game *game_new(i76fs *fs, const char *mission, char *err, size_t errn);
+/* the same with the car the menu shell hands over (car: a .vcf name, e.g. "vehscn.vcf" - src/shell.h): every
+ * vehicle with the player's flag is loaded from it (I76.EXE 0x485030); NULL: the mission's own */
+game *game_new_car(i76fs *fs, const char *mission, const char *car, char *err, size_t errn);
 void game_free(game *g);
+/* melee.c: the entity's car (dynamics) made from its definition, at its place */
+void game_car_setup(game *g, int ent);
 /* the world as the dynamics see it (ground, surfaces) */
 void game_dyn_world(game *g, dyn_world *w);
 /* col.c: this frame's contacts between objects; returns how many pairs touched */
 int game_collide(game *g, float dt);
+/* col.c: a shot's path p + v t (0 <= t <= dt) against part k of a fixed object (0x4768c0): 1 hit (when, the face's
+ * normal), 0 missed, 2 the part's box decides, -1 the part takes no part */
+int col_shot_part(game *g, int ent, int k, const float p[3], const float v[3], float dt, float *when, float n[3]);
 /* a line in the script's message log (what i76sim prints and the heads-up text shows) */
 void game_log(game *g, const char *line);
 /* advance by dt seconds of real time */

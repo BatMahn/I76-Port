@@ -7,6 +7,8 @@
 #include <string.h>
 
 #include "game.h"
+#include "music.h"
+#include "vsnd.h"
 
 #define OBJECTS   64        /* the port's limit on sound objects (the original allocates them, 0x477f00) */
 #define RANGE     600.0f    /* 0x4681b0: 0x258 */
@@ -52,6 +54,7 @@ struct sfx_sys {
     unsigned char *engine_was, *air_was;
     int      trace;
     double   next_report;
+    vsnd    *veh;                    /* vsnd.c: tyres, horns, starters */
 };
 
 sfx_sys *sfx_new(void)
@@ -66,6 +69,7 @@ sfx_sys *sfx_new(void)
     for (int i = 1; i <= 100; i++) s->vtable[i] = (float)(100.0 / log(2.0) * log(i * 0.01) * 4.0);
     const char *t = getenv("I76_SFX");
     s->trace = t ? atoi(t) : 0;
+    s->veh = vsnd_new();
     return s;
 }
 
@@ -74,6 +78,7 @@ void sfx_free(sfx_sys *s)
     if (!s) return;
     free(s->engine_was);
     free(s->air_was);
+    vsnd_free(s->veh);
     free(s);
 }
 
@@ -98,6 +103,15 @@ static int in_range(const game *g, int ent)
     if (ent < 0 || g->player < 0) return 1;
     float d[3];
     vsub(d, g->ent[ent].pos, g->ent[g->player].pos);
+    return RANGE * RANGE > vdot(d, d);
+}
+
+/* the same for a place (a sound left where it started) */
+static int in_range_at(const game *g, const float p[3])
+{
+    if (g->player < 0) return 1;
+    float d[3];
+    vsub(d, p, g->ent[g->player].pos);
     return RANGE * RANGE > vdot(d, d);
 }
 
@@ -147,6 +161,7 @@ static int may_play(game *g, sobj *o)
     sfx_sys *s = g->sfx;
     if (((o->flags & F_SFX) && !s->level_sfx) || ((o->flags & F_OTHER) && !s->level_other)) return 5;
     if (o->ent >= 0 && !in_range(g, o->ent)) return 3;
+    if (o->ent < 0 && (o->state & ST_FIXED) && !in_range_at(g, o->pos)) return 3;   /* 0x468640's effect object */
     int same = 0;
     for (int i = 0; i < OBJECTS; i++) {
         const sobj *x = &s->o[i];
@@ -209,7 +224,7 @@ static sobj *find_active(sfx_sys *s, const char *name, int ent)
 }
 
 /* 0x467260(name, ent, desc, params): call: the caller's GAS0 fields (-1 unset) or NULL; flags: the descriptor's */
-static sobj *play(game *g, const char *name, int ent, const int *call, unsigned flags, int engine)
+static sobj *play(game *g, const char *name, int ent, const int *call, unsigned flags, int engine, const float *at)
 {
     sfx_sys *s = g->sfx;
     if (!s || !name || !name[0]) return NULL;
@@ -246,6 +261,11 @@ static sobj *play(game *g, const char *name, int ent, const int *call, unsigned 
     o->p[P_RATE] = rate;    /* 0x47797a: the WAV's own rate */
     o->freq = (float)rate;
     o->volume = (float)o->p[P_VOLUME];
+    if (at) {
+        /* sfx_play_at: at an effect's place, left there (flag 0x200's fixing, done at once) */
+        memcpy(o->pos, at, sizeof o->pos);
+        o->state |= ST_FIXED;
+    }
     if (s->trace) printf("  [%6.2f] sfx ask   %-12s at %-10s priority %d, instances %d, type %d, volume %d\n", g->time, o->name, ent_name(g, ent),
                          o->p[P_PRIORITY], o->p[P_INSTANCES], o->p[P_TYPE], o->p[P_VOLUME]);
     return start(g, o) && o->used ? o : NULL;
@@ -254,26 +274,27 @@ static sobj *play(game *g, const char *name, int ent, const int *call, unsigned 
 int sfx_play(game *g, const char *name, int ent)
 {
     if (ent < 0) ent = g->player;   /* 0x468580: no object - the player's car (none: unplaced) */
-    return play(g, name, ent, NULL, 0, 0) != NULL;
+    return play(g, name, ent, NULL, 0, 0, NULL) != NULL;
 }
 
 int sfx_play_shared(game *g, const char *name, int ent)
 {
     if (ent < 0) ent = g->player;
     int c[6] = { -1, -1, 2, -1, -1, -1 };   /* 0x4685d0: type 2 */
-    return play(g, name, ent, c, 0, 0) != NULL;
+    return play(g, name, ent, c, 0, 0, NULL) != NULL;
 }
 
 static void engine_start(game *g, int ent)
 {
-    /* 0x476240: the sample by the engine's row (0x476310: table 0x4ddcf0; vehicle kinds 5, 6, 7 take rows 5, 4, 6 -
-     * the kind is not read by the port), looped, priority 79 for the player's car, the pitch callback 0x4761d0 */
+    /* 0x476240: the sample by the engine's row (0x476310: table 0x4ddcf0; vehicle kinds 6, 5, 7 - VDFC +24 - take
+     * rows 4, 5, 6), looped, priority 79 for the player's car, the pitch callback 0x4761d0 */
     static const char *const row[7] = { "einp1.wav", "eihp.wav", "eishp.wav", "eisv.wav", "eitank.wav", "eimarx.wav", "aheli.wav" };
     const game_entity *e = &g->ent[ent];
-    if (e->engine_row < 0 || e->engine_row > 6) return;
+    int kind = vsnd_kind(g, ent), r = kind == 6 ? 4 : kind == 5 ? 5 : kind == 7 ? 6 : e->engine_row;
+    if (r < 0 || r > 6) return;
     int c[6] = { -1, -1, 1, -1, -1, -1 };
     if (ent == g->player) c[P_PRIORITY] = 0x4f;
-    play(g, row[e->engine_row], ent, c, 9, 1);
+    play(g, row[r], ent, c, 9, 1, NULL);
 }
 
 static void engine_stop(game *g, int ent)
@@ -294,7 +315,7 @@ int sfx_event(game *g, int kind, int ent)
     switch (kind) {
     case SFX_ENGINE_ON: engine_start(g, ent); return 1;
     case SFX_ENGINE_OFF: engine_stop(g, ent); return 1;
-    case SFX_HORN: return 0;   /* 0x476440: the horn by vehicle kind (table 0x4ddd6c), which the port does not read */
+    case SFX_HORN: return vsnd_horn(g, ent, 0);   /* 0x476440(ent, 0): the horn by vehicle kind (vsnd.c) */
     case SFX_LAND: if (ent != g->player) return 0; name = "vland.wav"; break;
     case SFX_VVCOLL: name = "vvcoll.wav"; loud = 1; break;
     case SFX_VBCOLL: name = "vbcoll.wav"; loud = 1; break;
@@ -305,7 +326,7 @@ int sfx_event(game *g, int kind, int ent)
         /* 0x4683c0 case 10: the player's, once (0x467910), looped */
         if (ent != g->player || find_active(g->sfx, "vskid.wav", ent)) return 0;
         c[P_TYPE] = 1;
-        return play(g, "vskid.wav", ent, c, 0, 0) != NULL;
+        return play(g, "vskid.wav", ent, c, 0, 0, NULL) != NULL;
     case SFX_SKID_OFF:
         if (ent == g->player) {
             sobj *x = find_active(g->sfx, "vskid.wav", ent);
@@ -316,18 +337,42 @@ int sfx_event(game *g, int kind, int ent)
     default: return 0;
     }
     /* 0x468640 marks 5, 6 and 7 with flag 0x200: heard at full volume to 100 units, left where they started */
-    return play(g, name, ent, loud ? c : NULL, loud ? F_LOUD : 0, 0) != NULL;
+    return play(g, name, ent, loud ? c : NULL, loud ? F_LOUD : 0, 0, NULL) != NULL;
 }
 
 void sfx_siren(game *g, int ent, int on)
 {
     if (ent < 0) return;
-    if (on) play(g, "aps2.wav", ent, NULL, 0, 0);
+    if (on) play(g, "aps2.wav", ent, NULL, 0, 0, NULL);
     else {
         sobj *x = find_active(g->sfx, "aps2.wav", ent);
         if (x) release(g, x);
     }
 }
+
+int sfx_play_loop(game *g, const char *name, int ent)
+{
+    if (ent < 0) ent = g->player;
+    int c[6] = { -1, -1, 1, -1, -1, -1 };   /* parameters of type 1 (0x476440 with its loop argument) */
+    return play(g, name, ent, c, 0, 0, NULL) != NULL;
+}
+
+int sfx_play_at(game *g, const char *name, const float at[3])
+{
+    /* 0x468640 at the object 0x4540d0 made: flag 0x200, no parameters */
+    return play(g, name, -1, NULL, F_LOUD, 0, at) != NULL;
+}
+
+void sfx_stop(game *g, const char *name, int ent)
+{
+    if (!g->sfx) return;
+    if (ent < 0) ent = g->player;
+    sobj *x = find_active(g->sfx, name, ent);   /* 0x467770, then 0x467480 */
+    if (x) release(g, x);
+}
+
+vsnd *sfx_vehicles(game *g) { return g->sfx ? g->sfx->veh : NULL; }
+int sfx_trace(const game *g) { return g->sfx ? g->sfx->trace : 0; }
 
 /* ---- once a frame ---- */
 
@@ -416,9 +461,10 @@ static void listener(game *g)
 
 /* the events the port's game code does not raise itself: engines on and off (0x4761b0 at a car's making, 0x42b830
  * kinds 1 / 2, 0x42d560, the deaths' kind 2) and the player's landing (0x46fe20: kind 4 as the landed state clears) */
-static void events(game *g)
+static void events(game *g, float dt)
 {
     sfx_sys *s = g->sfx;
+    vsnd_frame(g, dt);     /* vsnd.c: starters (0x42b830), the player's tyres (0x475ee0), dead drivers' horns */
     if (s->nent != g->nent) {
         free(s->engine_was);
         free(s->air_was);
@@ -443,9 +489,8 @@ static void events(game *g)
 void sfx_frame(game *g, float dt)
 {
     sfx_sys *s = g->sfx;
-    (void)dt;
     if (!s) return;
-    events(g);
+    events(g, dt);
     /* 0x468010: loops that wait are tried again while voices are free */
     for (int i = 0; i < OBJECTS && count_active(s) < s->voices; i++) {
         sobj *o = &s->o[i];
@@ -509,6 +554,7 @@ void sfx_frame(game *g, float dt)
         if (o->engine && !engine_pitch(g, o)) { release(g, o); continue; }
         apply(g, o);
     }
+    music_frame(g, dt);    /* 0x468830 (and 0x4686c0 on the first frame): music.c */
     if (s->trace >= 2 && g->time >= s->next_report) {
         s->next_report = g->time + 1.0;
         for (int i = 0; i < OBJECTS; i++) {

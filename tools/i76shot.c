@@ -1,8 +1,12 @@
 /*
  * i76shot - render a mission or a single object to a PNG with the reference software rasteriser.
  *   i76shot <gamedir> <mission> <out.png> [x y z yaw pitch]     (angles in degrees; default: behind the first vehicle)
- *   i76shot <gamedir> -vcf <name> <out.png> [palette.act]       one vehicle, three-quarter view
+ *   i76shot <gamedir> -vcf <name> <out.png> [palette.act [lights]]  one vehicle, three-quarter view ("lights": its
+ *                                                                   head and brake light parts shown, as by night)
  *   i76shot <gamedir> -sdf <name> <out.png> [palette.act]       one structure
+ *   i76shot <gamedir> -shell <out-prefix> ["script"] [-missionselect]  the menu shell (src/shell.h): its picture after
+ *                                                               the script's events, one PNG per "p" and one at the end
+ *   i76shot <gamedir> -shelldb <id> <out.png>                   DATABASE.MW2 picture entry <id> (from 1)
  */
 #include <math.h>
 #include <stdio.h>
@@ -10,8 +14,50 @@
 #include <string.h>
 
 #include "../src/scene.h"
+#include "../src/shell.h"
 
 #define PI 3.14159265f
+
+/* -shell: a PNG of the shell's picture */
+typedef struct { const char *prefix; int n; } shell_shots;
+static void shell_png(void *ctx, shell *sh)
+{
+    shell_shots *ss = ctx;
+    char path[600];
+    swr_target *t = swr_new(SHELL_W, SHELL_H);
+    shell_rgb(sh, t->rgb);
+    snprintf(path, sizeof path, "%.500s%02d.png", ss->prefix, ss->n++);
+    printf("%s: screen %#x%s\n", path, (unsigned)shell_screen(sh), swr_write_png(t, path) ? " (not written)" : "");
+    swr_free(t);
+}
+
+static int shell_main(i76fs *fs, int argc, char **argv)
+{
+    char err[300] = "";
+    int dev = argc > 5 && !strcmp(argv[argc - 1], "-missionselect");
+    shell *sh = shell_new(fs, dev, err, sizeof err);
+    if (!sh) { fprintf(stderr, "%s\n", err); return 1; }
+    if (!strcmp(argv[2], "-shelldb")) {
+        size_t n = 0;
+        uint8_t *d = shell_db_entry(sh, atoi(argv[3]), 1, &n), pal[768];
+        swr_target *t = swr_new(SHELL_W, SHELL_H);
+        uint8_t *pix = calloc(SHELL_W * SHELL_H, 1);
+        int r = d && pix ? shell_pcx(d, n, pix, pal) : -1;
+        if (!r) for (int i = 0; i < SHELL_W * SHELL_H; i++) memcpy(t->rgb + i * 3, pal + pix[i] * 3, 3);
+        printf("entry %s: %zu bytes unpacked, %s\n", argv[3], n, r ? "not a picture" : swr_write_png(t, argv[4]) ? "not written" : argv[4]);
+        free(d); free(pix); swr_free(t); shell_free(sh);
+        return r != 0;
+    }
+    shell_shots ss = { argv[3], 0 };
+    int r = shell_script(sh, argc > 4 && strcmp(argv[4], "-missionselect") ? argv[4] : "", shell_png, &ss);
+    const char *note = shell_note(sh);
+    if (note[0]) printf("note: %s\n", note);
+    if (r == SHELL_LAUNCH) printf("launch: %s (car %s)\n", shell_mission(sh), shell_vehicle(sh));
+    else if (r == SHELL_QUIT) printf("quit\n");
+    shell_png(&ss, sh);
+    shell_free(sh);
+    return 0;
+}
 
 int main(int argc, char **argv)
 {
@@ -19,6 +65,7 @@ int main(int argc, char **argv)
     if (argc < 4) { fprintf(stderr, "usage: i76shot <gamedir> <mission> <out.png> [x y z yaw pitch]\n       i76shot <gamedir> -vcf|-sdf <name> <out.png> [palette.act]\n"); return 2; }
     i76fs *fs = i76fs_open(argv[1], err, sizeof err);
     if (!fs) { fprintf(stderr, "%s\n", err); return 1; }
+    if (!strcmp(argv[2], "-shell") || (!strcmp(argv[2], "-shelldb") && argc > 4)) return shell_main(fs, argc, argv);
     swr_target *t = swr_new(960, 600);
     swr_camera cam = { .focal = 1.2f, .znear = 0.2f };
     static const uint8_t sky_top[3] = { 96, 140, 200 }, sky_low[3] = { 214, 200, 170 };
@@ -29,7 +76,8 @@ int main(int argc, char **argv)
         scene *s = scene_new(fs, NULL);
         static const float r[3] = { 1, 0, 0 }, u[3] = { 0, 1, 0 }, f[3] = { 0, 0, 1 }, p[3] = { 0, 0, 0 };
         scene_set_palette(s, argc > 5 ? argv[5] : "t01.act");
-        int n = scene_object_models(s, scene_add(s, argv[3], !strcmp(argv[2], "-vcf"), r, u, f, p));
+        int id = scene_add(s, argv[3], !strcmp(argv[2], "-vcf"), r, u, f, p), n = scene_object_models(s, id);
+        if (argc > 6 && !strcmp(argv[6], "lights")) scene_vehicle_lights(s, id, 1, 1);   /* head and brake lights on */
         if (n <= 0) { fprintf(stderr, "%s: nothing to draw (%d)\n", argv[3], n); return 1; }
         float lo[3], hi[3];
         scene_bounds(s, lo, hi);

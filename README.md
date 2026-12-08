@@ -2,7 +2,7 @@
 
 > **Very early days.** This is a work in progress at an early stage, not a playable game yet. One mission (T01) runs
 > from start to finish in the headless test harness; the windowed game starts, loads a mission and lets you drive,
-> but has no menus, no save games, no 3D dashboard, no explosions, and has hardly been played on real hardware.
+> but has only part of the menus, bookmarks of the port's own format, and has hardly been played on real hardware.
 > Expect missing features, rough edges and crashes. The release downloads are for following along and testing, and
 > reports are welcome.
 
@@ -17,13 +17,15 @@ of the game; no game data is in this repository. [Game folder setup](FOLDER_SETU
 Windows x64 and Apple Silicon macOS. [Latest release](https://github.com/BatMahn/I76-Port/releases/latest) ·
 [Changelog](CHANGELOG.md) · [Known issues](KNOWN_ISSUES.md) · [Assumptions](ASSUMPTIONS.md)
 
-What works, in short: the game's files and formats all load; the first mission's script, the computer's drivers,
-the vehicle dynamics, collisions, weapons, damage and placed sound run as the original's code says; it is drawn
-through the original's palette and lighting rules with its dashboard gauges, radar, notepad and map. What doesn't
-yet: the menus (`I76SHELL.DLL`), saving, the 3D in-car dashboard, explosions and smoke, turret aiming, multiplayer,
-the drivers' collision avoidance, and most testing beyond T01. The details follow.
+What works, in short: the game's files and formats all load; the mission scripts, the computer's drivers (with
+their collision avoidance), the vehicle dynamics, collisions, weapons and weapon groups, turrets, damage and placed
+sound run as the original's code says; it is drawn through the original's palette, lighting and translucency rules,
+with explosions, smoke, headlights by night, the in-car 3D dashboard and the 2D gauges, radar, notepad and map, and
+it reads the original's INPUT.MAP and GAMEKEY.MAP for keyboard, mouse and gamepad. The original's main menu starts
+the T.R.I.P. and training; tyres, horns and the CD music (from your own rip) play. What doesn't yet: the rest of the
+menus, saving, multiplayer, and testing beyond the headless runs. The details follow.
 
-### Where it is: ninth milestone - T01 can be won
+### Where it is: thirteenth milestone - bookmarks and options, shadows, most of the story won headless
 
 Not the game yet, but the first mission now plays through to its end the way the original's code plays it: the
 opening shots with both cars rolling down the highway under the script's control, your partner leading you to
@@ -47,28 +49,32 @@ drawn through the original's palette and lighting rules, with its dashboard, rad
   route search (A* over the terrain's surface types, a hundred nodes a frame) and the passes that lay a found
   route along the roads' right-hand lanes. Combat (`src/ai_combat.c`): `attack` and the original's one combat
   row with its moves table, chasing, charging and coming alongside, handbrake turns, waiting a turn, and firing
-  with the original's lead and line-of-sight tests. Not in this release: the behaviours that see a collision coming
-  (rebuilt, but held back - see below), so cars avoid nothing; a few corners of the route code (`src/ai.h` lists
+  with the original's lead and line-of-sight tests. Also the behaviours that see a collision coming (17 - 19, see
+  below). Not in this release: a few corners of the route code (`src/ai.h` lists
   them).
 - **Mission scripts:** the original's stack machine and action table. Implemented from the original's action
   switch: arithmetic, timers, objectives, mission end, distance tests, the driving orders (`goto`, `follow`,
   `sit`, `guard`, `hide`, `evade`, `race`, `isArrived`, `isAtFollow`, `setSkill`, `setAgg`, `setAvoid`, ...), the
   radio queue, the cinematic cameras, `isKeypress`, `isDead`, `isEqualId`, `setId`, and from the combat ones
   `hpLesser`, `isShot`, `isAttacked`, `whoShot`, `destroy`, `allBlgDead`, `allEnemyDead`, `attack`, `nearestEnemy`,
-  `setSiren`.
+  `setSiren`, `isWithinEnemy`.
 - **Damage and weapons** (`src/combat.c`): structures' parts lose hit points and are destroyed, cars' armour and
   chassis wear by the side hit, then their insides (engine, brakes, suspension, wheels, driver) until a car dies; destroyed structure parts take their wrecked models, knocked signs fly off; the player's machine guns and
   cannons fire with the original's burst and reload timing and hit what they meet; rockets, heat-seeking and radar
   missiles, mortars, cluster bombs, the flame weapons, oil slicks, mines, blox and fire droppers fly and hurt as
-  the original's projectile code says (`src/proj.c`, `src/wreck.c`).
+  the original's projectile code says (`src/proj.c`, `src/wreck.c`); damaged cars show their dented and burnt
+  models and paint, wrecks and destroyed buildings throw wheels and debris, and guns flash (`src/debris.c`).
 - **Sound** (`src/snd.c`, `src/sfx.c`): radio clips and the objective chime; every car's engine and every
   collision, landing, weapon, explosion and siren placed where it happens - the original's voices, priorities,
   ranges and sound objects, mixed in stereo with DirectSound's distance and pan rules standing in for Windows'.
+  Tyres (skids, turns, rolling on dirt, sand and gravel), horns, the starter's ignition samples and the projectiles'
+  hit sounds (`src/vsnd.c`); the CD's music from your own rip of its tracks (`src/music.c`, WAV files in a `music`
+  folder - FOLDER_SETUP.md).
 - **Picture** (`src/scene.c`, `src/swr.c`): drawn by the original's rules - every pixel a palette index lit
   through the mission's LUM table, the time of day choosing the light and the sun or moon; terrain as a quadtree of
   tiles with three detail textures, coarser with distance; roads textured by type from the mission's .RTM; the sky,
-  its horizon band and the sun or moon; models shaded per vertex, with transparent texels. Still a software
-  rasteriser. Over it, the original's in-car gauges, radar, notepad and map (`src/hud.c`).
+  its horizon band and the sun or moon; models shaded per vertex, with transparent texels; all of it painted in the
+  original's depth-bucket order (`src/bucket.c`). Still a software rasteriser. Over it, the original's in-car gauges, radar, notepad and map (`src/hud.c`).
 
 **Checked against the retail CD1** (`make check`): all 6,888 models, 7,170 textures and texture tables, 284
 structures, 34 vehicles with 280 configurations and 79 paint sets, 70 wheel sets and 40 missions load; every mission
@@ -83,31 +89,59 @@ of his path to Seagraves. With the test autopilot following him (`-chase taurus`
 that at 20, 30, 45 and 60 frames a second. With a scripted gunner (`-release 168 200 -aim 4215 38690 60 -fire
 "185-195:4"`), the 50cal fires ten rounds a second; the 19th hit of 25 takes the shack's 450 points and "Blow up
 the Fireworks shack" is done at 3 min 7.5 s. Objective 3 appears at 3 min 17 s and the script runs its next
-cutscene. From 4 min 35 s the three enemies attack the diner, Taurus and the player; the first dies at 5 min 2.5 s
-(objective 3), the two that flee at 8 min 1 s and 8 min 10 s (objective 4), and the mission is won: "mission over:
-success" at 8 min 23.5 s (8 min 25.5 s at 20 frames a second). At 45 frames a second one fleeing enemy outlives a
-15-minute run, and at 60 the scripted gunner's burst hits the building beside the shack (as in 0.8.0) - outcomes
-of the fight and of the test gunner's aim, which is not the game's.
+cutscene. From 4 min 35 s the three enemies attack the diner, Taurus and the player. How the fight goes depends on
+everything in it - the drivers, the explosions' damage, the scripted gunner's aim, which is not the game's - and
+it changed with this release: with `-aim 4215 38691 60` (one unit off the earlier command) the mission is won at
+20 frames a second ("mission over: success" at 9 min 11 s), 25 (10 min 21 s) and 30 (12 min 13 s); at 40 the
+player's car is rolled and destroyed, at 45 Taurus dies late in the fight.
 
-**Held back from this release:** the drivers' collision avoidance (rows 17 and 19 of the behaviour table and the
-look-ahead predictor 0x416a80) is rebuilt but not merged. With it, cars do avoid each other (a ramming test drops
-from 22 contacts in 90 s to 8), but T01's first leg finishes at only two of eight frame rates (a third attempt still fails at 30): at the bend
-before Seagraves the look-ahead sees the canyon rim beside the road and steers cars off it.
+**T02, T03, T04 and T05** are won headless by the test drivers of `i76sim` at 30 frames a second
+(`sh scripts/missions_t02_t05.sh <gamedir>`; CHANGELOG, "missions2"): "mission over: success" at 11 min 53 s,
+20 min 21 s, 10 min 59 s and 20 min 31 s. The earlier commands stopped winning with the explosions and avoidance
+because the follow driver the harness gave the player swerves at bends (T02, T03) and the fights go differently;
+T05's car landed short of its second jump because the harness braked on the ramp. **T06, T07 and T08** are won the
+same way (`sh scripts/missions_t06_t08.sh <gamedir>`; CHANGELOG, "missions3"): 13 min 48 s, 16 min 52 s and 23 min
+51 s - T07 needed the script's gates (triggerGate), the others only the harness's routes over the jumps and its
+attack driver. **T10 and T11** are won the same way (`sh scripts/missions_t09_t13.sh <gamedir>`; CHANGELOG,
+"missions4"): 8 min 07 s (the lure up the dirt road, then Taurus escorted to Tatum) and 11 min 35 s (off the
+island in the Pecos down its ridge, the riverbed, the bridge to the west bank, Taurus on 380 West). **T09, T12 and
+T13 are not won yet** (the same script shows how far they get): T09's Calisto out-shoots the chasing car and the
+gas launcher's stream - the weapon that reaches past his armour - stays two points long at 20 - 30 frames a second;
+T12 needs the helicopters' flight and its lead car turns over at 30 frames a second; T13's ten raiders outlast the
+scripted gunner's armour and ammunition.
+
+**Scenarios S01, S02, S03 and S07** are won the same way (S04 won on its own branch but loses now that shots can meet trees, signs, ramps and bridges) (`sh scripts/scenarios.sh <gamedir>`; CHANGELOG,
+"scen"): 15 min 56 s, 11 min 29 s, 13 min 51 s, 13 min 17 s and 3 min 27 s. S03 and S04 needed the script's entity
+table to grow as the original's does (nearestBlg, nearestEnemy, whoShot & co. add what it lacks: `src/stab.c`) - the
+wrecking cars had attacked the player instead of the buildings. S05 waits for the drivers' route links across bridges
+(the school bus falls off one); S06 for the helicopters and a way over the border fence (KNOWN_ISSUES).
+
+**T14, T15, T16, T17 and A01** (training) are won the same way (`sh scripts/missions_t14_t17.sh <gamedir>`;
+CHANGELOG, "missions5"): 5 min 43 s, 5 min 42 s, 2 min 28 s, 8 min 53 s and 10 min 7 s. T16 needed shots that meet
+the water tower and the tower's fallen model as a ramp (the original rebuilds a destroyed structure's drivable
+surfaces); T15 is the maze's roads and the canyon jump.
+
+**Collision avoidance (avoid4):** rows 17 - 19 of the behaviour table and the look-ahead predictor 0x416a80.
+The earlier attempts were held back because the look ahead saw the canyon rim at the bend before Seagraves; the
+cause was two arguments swapped in the route rows' push test (0x418ee0): in the original a car on a route on a road
+looks only at the cars ahead of it, not at the terrain. T01's first leg ends at 166 - 170 s at 20 - 60 frames a
+second as before, and a ramming test drops from 75 contacts in 3 minutes to 19 (T08, at 30). The scripted-gunner win
+run's aim had to move by one unit (above).
 
 **Game speed:** the original runs its game once per drawn frame with no frame limiter, and much of its logic is
 per frame, so on a fast machine it plays differently (mortars fall short, flame streams thicken; docs/DECOMP.md
 "Frame timing"). The port's `i76` runs the game in fixed 1/30 s ticks whatever the display's rate, and `i76sim` at
 its fixed `-fps`; the 30 is an assumption.
 
-**Barely run with a window:** `i76` and `i76view` are now built against the real SDL3 (3.4) on every platform, and `i76`
+**Barely run with a window:** `i76` and `i76view` are built against the real SDL3 (3.4) on every platform, and `i76`
 has been started with SDL's off-screen video and dummy audio drivers on Linux - it finds the game folder, loads T01
 and runs its script - but nobody has yet played it on a screen, with a keyboard and speakers. Everything above was
 verified through `i76sim`, which runs the same game code without a window and writes PNG frames and a WAV of the
 sound mix.
 
-**Not done yet:** the drivers' avoidance (held back), turret aiming, explosions and smoke, the 3D in-car dashboard,
-tyre sounds and horns, the menu shell (`I76SHELL.DLL`), multiplayer, and parts of the renderer (translucency,
-night lights). [Assumptions](ASSUMPTIONS.md) lists every placeholder.
+**Not done yet:** most of the menu shell (`I76SHELL.DLL`), saving, multiplayer, the hand guns and
+specials, the flame stream's picture, the driver's hands in the cockpit, choosing and repairing parts between missions
+and the rest of the menus, and the drivers' routes across bridges. [Known issues](KNOWN_ISSUES.md) has the list and [Assumptions](ASSUMPTIONS.md) every placeholder.
 
 ## System requirements
 
@@ -162,6 +196,7 @@ CD** - the whole disc copied as it is. What the port uses from it:
       MISSIONS/    REQUIRED - the missions (*.MSN) and their terrain (*.TER)
       CUTSCENE/    optional - the Smacker cutscenes (*.SMK); without it the missions start without their intros
       ADDON/       optional - loose replacement files, read before the archive
+      music/       optional - your rip of the CD's music tracks as Track02.wav, Track03.wav, ... (FOLDER_SETUP.md)
 
 Names are found whatever their case. The rest of the disc (the Windows installer, DirectX, help files, `I76.EXE`) is
 not used but does no harm. **See [FOLDER_SETUP.md](FOLDER_SETUP.md)** for the full listing of a working folder and
@@ -173,28 +208,56 @@ as the first argument. If none is found it says so in a message box.
 
 ## Playing
 
-    i76 [I76-game] [mission] [-nomovies]   # default t01, after its intro cutscene (any key skips it)
+    i76 [I76-game]                                  # the original's main menu: TRIP -> NEW TRIP or TRAINING
+    i76 [I76-game] [mission] [-nomovies] [-keypad]   # straight into a mission, after its intro cutscene
     i76 [I76-game] -movie introf01.smk     # play a cutscene
 
-Missions: `t01`-`t17` the T.R.I.P. story, `s01`-`s07` scenarios, `a01` training, and `m01`-`m15` the multiplayer
-melee maps (spawn points only: no player car, no script). There is no menu yet: the mission is chosen on the
-command line (on Windows, a shortcut's target or a command prompt; on macOS, `I76-Port.app/Contents/MacOS/i76 t03`).
+Missions: `t01`-`t17` the T.R.I.P. story, `s01`-`s07` scenarios, `a01` training, and `m01`-`m15` the melee maps,
+played as the original's single-player INSTANT MELEE (the player's car and a computer opponent at the map's spawn
+points; `src/melee.h`). Without a mission the game opens the original's main menu
+(mouse, or the port's arrow keys / Enter / Esc); a won T.R.I.P. mission goes to the field salvage screen and the
+build and repair form (DONE plays the next mission, in the T.R.I.P.'s own car), and Esc in a mission returns to the
+menu. `-missionselect` adds the developers' hidden mission list. Or name a mission on the command
+line (on Windows, a shortcut's target or a command prompt; on macOS, `I76-Port.app/Contents/MacOS/i76 t03`).
+
+The controls are the game folder's own `INPUT.MAP` and `GAMEKEY.MAP`, read and run as the original does
+(`src/input.h`). With the shipped files:
 
 | Key | Does |
 |---|---|
-| Up / Down | throttle / brake and reverse |
-| Left / Right | steer |
+| Up / Down arrows | throttle / brake and reverse |
+| Left / Right arrows | steer |
+| keypad arrows | in the car: glance left / right / back / up (the outside cameras: turn round the car) |
+| Page Up / Down, End | binoculars' zoom, the outside cameras' distance, the overview's height |
+| Insert | in the car: look at the radar's target |
+| B | binoculars (from the in-car view) |
 | Z | emergency brake |
 | `.` / `,` | gear selector up / down |
 | Tab | reverse direction |
-| 1 - 5, Space | fire weapon 1 - 5, all weapons (the port's own keys: the original's weapon groups are not rebuilt) |
+| Space, left mouse button | fire the selected weapon group (weapon_fire) |
+| Enter, right mouse button | next weapon group (weapon_cycle) |
+| L | link / unlink the weapons of the selected group's kind (weapon_link) |
+| 1 - 5 | fire hardpoint 1 - 5 (front guns first, droppers last: `src/wgroup.h`) |
+| F1 | in-car view; again: switch between the 3D dashboard and the 2D gauges |
+| F2 | chase camera |
+| F3, F9, F4 / F5, F6, F7 / F8, F10, F11 | the other presets: in front, front quarter, behind the car / the target, the hood, beside the car, overhead, the last missile |
+| `` ` `` | rear-view mirror on / off |
+| V | back to the last view chosen (toggle_cmbt_view) |
 | N | notepad (objectives) |
 | M | map |
-| F12 | save a screenshot (PNG) |
+| Pause | pause |
+| Ctrl+P, F12 | save a screenshot (PNG) |
 | Esc | quit |
 
-The other keys are the original `INPUT.MAP`'s defaults; the rest of its functions are not rebuilt yet. The game runs
-in fixed 1/30 s steps whatever the screen's rate (see "Game speed" above).
+In the original's key names "UpArrow" ... are the **keypad's** keys, so the shipped `INPUT.MAP` drives on the keypad
+and looks around with the arrow keys. The port swaps the two by default, so that keyboards without a keypad (most
+laptops) can drive; `-keypad` keeps the original's layout. The game starts in the in-car view with the 3D
+dashboard, as the original does on the fastest machines. A gamepad (or joystick) is the
+original's joystick 1: with the shipped `INPUT.MAP` the left stick drives and steers, South (A / cross) fires and
+East (B / circle) cycles the weapons; the rest of the sticks, triggers, buttons and the d-pad can be bound in
+`INPUT.MAP` as `joystick1` `Throttle`, `Rudder`, `5thAxis`, `6thAxis`, `Button1` - `Button11` and `HatUp` ...
+(tools/i76.c lists the layout). The game runs in fixed 1/30 s steps whatever the screen's rate (see "Game speed"
+above).
 
 ### macOS: the app is not signed
 
@@ -203,6 +266,14 @@ Control-click) `I76-Port.app`, choose Open and confirm, or clear the quarantine 
 
     xattr -dr com.apple.quarantine /path/to/I76-Port.app
 
+### Bookmarks and options
+
+SAVE BOOKMARK (on the screens between T.R.I.P. missions) and LOAD BOOKMARK (TRIP, or OPTIONS) keep the original's
+`savegame.dir` and write one `save%3.3d.cmp` per bookmark; OPTIONS -> Play Options writes `I76PLYR.DEF`. They go in
+the game folder when the port can write there, else in `%APPDATA%\I76Port` (Windows), `~/Library/Application
+Support/I76Port` (macOS) or `$XDG_DATA_HOME/i76port` / `~/.local/share/i76port`; `I76_SAVE_DIR` overrides both. The
+port's .cmp is its own (an original game's bookmarks are listed but cannot be loaded): `src/bookmark.h`.
+
 ## Tools
 
     build/i76tool <gamedir> list | extract <name> | msn <mission> | fsm <mission> | check
@@ -210,7 +281,9 @@ Control-click) `I76-Port.app`, choose Open and confirm, or clear the quarantine 
     build/i76shot <gamedir> -vcf vppirna1 car.png
     build/i76sim <gamedir> t01 60 frame_ 5 -chase taurus -wav mix.wav   # no window: messages, PNGs, the sound mix
     build/i76sim <gamedir> t01 300 -script -watch taurus -fps 60         # the script's calls, one car's state
-    build/i76sim <gamedir> t01 600 -chase taurus -release 168 200 -aim 4215 38690 60 -fire "185-195:4"   # T01 won, headless
+    build/i76sim <gamedir> t01 600 -chase taurus -release 168 200 -aim 4215 38691 60 -fire "185-195:4"   # T01 won, headless (20 - 30 fps)
+    build/i76sim <gamedir> t01 50 -keys "25-27:weapon_fire 27.5-27.6:weapon_cycle 28-30:weapon_fire"   # INPUT.MAP's functions
+    make build/inputtest && build/inputtest -check <gamedir>                # the control maps parsed and checked
     build/i76view <gamedir> m01                   # fly around a map
 
 ## Layout
@@ -225,6 +298,7 @@ Control-click) `I76-Port.app`, choose Open and confirm, or clear the quarantine 
     src/ai_combat  the drivers' fighting        src/ground bridges, ramps, overpasses
     src/combat  damage and weapons              src/proj   rockets, mortars, flames, droppers
     src/wreck   cars' insides, deaths, wrecks   src/sfx    placed sounds
+    src/vsnd    tyres, horns, starter sounds    src/music  the CD music from a folder of WAVs
     src/hud     dashboard, radar, notepad, map
     src/fnt     bitmap fonts                    src/smk    Smacker decoder (shared with MW2-Port)
     tools/      i76 (game), i76sim (headless), i76view, i76shot, i76tool

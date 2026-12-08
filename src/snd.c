@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "bwd2.h"
+#include "music.h"
 
 #define VOICES 8
 #define QUEUE  16
@@ -34,6 +35,8 @@ struct snd {
     voice  placed[PLACED];
     struct { char name[20]; int priority; } q[QUEUE];
     int    nq, radio_priority;
+    struct music *music;  /* music.c: the CD's tracks from the music folder */
+    int    music_tried;
 };
 
 static int load(snd *s, voice *v, const char *name)
@@ -104,6 +107,7 @@ void snd_free(snd *s)
     stop(&s->radio);
     stop(&s->engine);
     for (int i = 0; i < PLACED; i++) stop(&s->placed[i]);
+    music_close(s->music);
     free(s);
 }
 
@@ -200,6 +204,7 @@ void snd_mix(snd *s, int16_t *out, int frames)
         }
         for (int i = 0; i < PLACED; i++)
             if (s->placed[i].active && !s->placed[i].paused) mix_voice(&s->placed[i], s->rate, acc, n, 160.0);
+        music_mix(s->music, acc, n, s->rate);     /* music.c: the CD's track, unplaced */
         for (int i = 0; i < n * 2; i++) out[i] = (int16_t)(acc[i] > 32767 ? 32767 : acc[i] < -32768 ? -32768 : acc[i]);
         out += n * 2;
         frames -= n;
@@ -273,3 +278,14 @@ double snd_voice_level(snd *s, int h, int reset)
     if (reset) { v->sum2 = 0; v->nsum = 0; }
     return r;
 }
+
+void snd_set_music(snd *s, struct music *m)
+{
+    if (!s) return;
+    if (s->music != m) music_close(s->music);
+    s->music = m;
+    s->music_tried = 1;
+}
+
+struct music *snd_music(snd *s) { return s ? s->music : NULL; }
+int snd_music_tried(const snd *s) { return s ? s->music_tried : 1; }

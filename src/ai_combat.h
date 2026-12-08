@@ -66,8 +66,13 @@ int  aic_ondeck_over(game *g, int ent, int target);      /* 0x4198f0 "termOndk" 
 void aic_jam_run(game *g, int ent, int target);          /* 0x418220 */
 int  aic_term_jam(game *g, int ent, int target);         /* 0x4199a0 "termJam" */
 
+/* turret.c: 0x4139f0 (when two moving points are closest) and 0x413810 (where an object will be in t s) */
+float aic_closest(const float p1[3], const float v1[3], const float p2[3], const float v2[3]);
+void  aic_predict(const game *g, int ent, float t, float out[3]);
 /* 0x40f410: pull the trigger of every weapon whose aim test passes */
 void aic_fire(game *g, int ent, int target);
+/* sact.c: 0x413b10 with given skills (the class-8 guns, 0x428e80) */
+int  aic_aim_skilled(game *g, int ent, int target, float skill_d, float skill_c, const combat_gun *gun);
 /* script actions of the drivers' fight (nearestEnemy); -2 if id is not one of them */
 int  aic_action(game *g, int machine, int id, int argc);
 

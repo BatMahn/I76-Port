@@ -15,6 +15,7 @@ typedef struct {
     uint8_t *rgb;     /* w * h * 3, rows top first */
     float   *depth;   /* w * h, 1 / view depth (0 = empty) */
     uint8_t *index;   /* w * h, the palette index last drawn there by swr_poly_paint / swr_band (0 after a clear) */
+    uint8_t *layer;   /* w * h, swr_painter: what last wrote the depth there - 0 nothing, 1 the ground, 2 anything else */
 } swr_target;
 
 typedef struct {
@@ -36,6 +37,20 @@ typedef struct {
     int edge;               /* 1: texel = u * (w - 1), clamped to the texture (0x441480); 0: u * w, repeating (0x441c90) */
     int gouraud;            /* 1: the LUM row follows the vertices' i across the polygon (0x43ecd0); 0: vertex 0's */
     int background;         /* 1: only where nothing with depth has been drawn yet, and no depth written (the sky) */
+    /* translucency through the mission's .TBL (docs/DECOMP.md "Translucency"): 0 none; 1 tbl[texel << 8 | under]
+     * (0x443910 / 0x442d90: kinds 0x84, 0x94, 0xd4, 0xd5); 2 tbl[under << 8 | texel] (0x443320 / 0x444150: kinds
+     * 0xa4, 0xb4). "under" is the palette index already in the picture; no LUM, depth tested but not written */
+    int blend;
+    const uint8_t *tbl;     /* 256 x 256, row 255 the identity (0x43c100) */
+    int over;               /* 1: over whatever is there - no depth test, no depth written */
+    int ground;             /* swr_painter: the ground (1 the terrain, 2 a road) - what is painted later goes over it */
+    /* scene.c's face tree (0x4356f0): with swr_painter on, a pixel this tag last wrote (the same record) is painted
+     * over without the depth test, and the pixel's layer takes the tag (3 .. 255; 0: none) */
+    int tag;
+    /* the shadows (shadow.h, kind 0xc0 -> 0x442a70): every pixel becomes dark[the index there] - only where once[] is
+     * 0, which it then sets (once a frame) - with no depth test and no depth written */
+    const uint8_t *dark;
+    uint8_t *once;
 } swr_paint;
 
 swr_target *swr_new(int w, int h);
@@ -52,8 +67,15 @@ int swr_lum_row(float shade);
  * texel 255 is left out, any other is drawn as lum[((base - the index already there) & 255) << 8 | texel] */
 void swr_sprite(swr_target *t, float x0, float y0, float x1, float y1, const tex_image *tex, const uint8_t *pal,
                 const uint8_t *lum, int base);
-/* decals (roads laid on the terrain): polygons drawn while this is on win depth ties against what is just under them */
-void swr_decal(int on);
+/* fx.c: a screen-aligned sprite at 1 / depth iz over x0 .. x1, y0 .. y1 (I76.EXE 0x442d90, polygon kind 0x8c), behind
+ * anything nearer (with swr_painter on: over whatever is there) and writing no depth: texel row 0 at y1 (the corner with v = 0), each pixel tbl[texel << 8 | the
+ * index already there] (the TBL's row 255 is the identity, so texel 255 leaves the pixel) */
+void swr_sprite_tbl(swr_target *t, float x0, float y0, float x1, float y1, float iz, const tex_image *tex, const uint8_t *pal,
+                    const uint8_t *tbl);
+/* scene.c's depth buckets (bucket.h): while on, a pixel last written by the ground (swr_paint.ground) takes whatever
+ * is painted over it without the depth test, as I76.EXE's buckets, painted far to near without a depth buffer
+ * (0x48d820), would; the rest is depth tested as before */
+void swr_painter(int on);
 void swr_look(swr_camera *c, const float pos[3], float yaw, float pitch);
 /* 0 on success */
 int swr_write_png(const swr_target *t, const char *path);

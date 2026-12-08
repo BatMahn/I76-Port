@@ -383,6 +383,37 @@ static void sound(game *g, const game_entity *a, const game_entity *b, const cha
     sfx_play(g, clip, (int)(a - g->ent));
 }
 
+/* 0x4768c0 for one part of a fixed object, as a shot's path asks it (0x46a9b0 -> 0x476610, object kind 3 -> 0x476870:
+ * no extra radius, faces on): the path against the sphere round the part's centre (its SDF record's, radius x 0.75
+ * for kind 0x5000) over dt (0x46a1d0); within it, kinds 0x4000 / 0x5000 are hit at the time of the nearest approach,
+ * kind 0x3000 (with a model of three or more vertices) by the first face the point goes in through (0x479070), the
+ * others by the part's box - left to the caller (2). -1: the part takes no part (no model, kind 0x1000, a ground pad) */
+int col_shot_part(game *g, int ent, int k, const float p[3], const float v[3], float dt, float *when, float n[3])
+{
+    game_entity *s = &g->ent[ent];
+    scene_part pt;
+    if (scene_object_piece(g->scn, s->scene_id, k, &pt) || pt.cls == 81) return -1;
+    uint32_t kind = part_kind(s->def->cls, &pt);
+    if (kind == 0x1000) return -1;
+    float c[3], d[3], l2 = 0, dot = 0, t = dt;
+    for (int i = 0; i < 3; i++) c[i] = pt.pos[i] + pt.r[i] * pt.centre[0] + pt.u[i] * pt.centre[1] + pt.f[i] * pt.centre[2];
+    for (int i = 0; i < 3; i++) { d[i] = c[i] - p[i]; l2 += v[i] * v[i]; dot += d[i] * v[i]; }
+    if (!(l2 < 0.0001f) && !(dot / l2 > dt)) t = dot / l2;
+    if (!(t > 0)) t = 0;
+    for (int i = 0; i < 3; i++) d[i] -= t * v[i];
+    float rad = pt.radius * (kind == 0x5000 ? 0.75f : 1.0f);
+    if (rad * rad < d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) return 0;
+    if (kind == 0x4000 || kind == 0x5000) {
+        *when = t;
+        float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        for (int i = 0; i < 3; i++) n[i] = l > 0 ? -d[i] / l : -v[i];
+        return 1;
+    }
+    world_mesh m;
+    if (kind == 0x3000 && pt.geo && pt.geo->nvert >= 3 && !mesh_build(&pt, &m)) return through_mesh(&m, &pt, p, v, dt, when, n);
+    return 2;
+}
+
 int game_collide(game *g, float dt)
 {
     static body cars[256], fixed;        /* 256: the original's limit on objects */
@@ -486,7 +517,10 @@ int game_collide(game *g, float dt)
                 tb = ta;
                 for (int i = 0; i < 3; i++) tb.n[i] = -ta.n[i];
             }
-            car_touched(a->e, &ta, 2, 0, still);
+            /* 0x42a7a0: the car keeps no contact - so is neither stopped nor turned - from a part of class 4 (signs,
+             * poles), nor from one of class 3 (trees) already destroyed (entity flag 0x200) */
+            if (!(hit_cls == 4 || (hit_cls == 3 && combat_part_destroyed(g, j, scene_object_part_index(g->scn, s->scene_id, k - 1)))))
+                car_touched(a->e, &ta, 2, 0, still);
             /* 0x42a7a0 for the car, 0x4306f0 for the part it ran into: the damage (combat.c) */
             combat_contact(g, (int)(a->e - g->ent), -1, j, a->e->car.vel, ta.n, ta.r);
             combat_contact(g, j, k - 1, (int)(a->e - g->ent), a->e->car.vel, tb.n, tb.r);

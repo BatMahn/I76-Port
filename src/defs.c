@@ -83,6 +83,7 @@ int vdf_load(const uint8_t *d, size_t len, vdf_def *out)
             bwd2_name(out->name, c->data, 20);
             out->mass = c->size >= 52 ? bwd2_f32(c->data + 48) : 0;
             out->drag = c->size >= 60 ? bwd2_f32(c->data + 56) : 0;
+            out->kind = c->size >= 28 ? bwd2_u32(c->data + 24) : 0;
             rc = parts_load(bwd2_find(ch, n, "VGEO", 0), 100, 28, &out->geo);
             const bwd2_chunk *cp = bwd2_find(ch, n, "COLP", 0);
             if (cp && cp->size >= 48) {
@@ -229,6 +230,10 @@ const char *vtf_resolve(const vtf_def *vtf, const char *t)
     /* "v<n> gg ss": n = 1, 3, 5; gg = ft md bk tp (ss = ft bk rt lf tp un), or fb ft / bb bk */
     static const char *const grp[] = { "ft", "md", "bk", "tp" }, *const side[] = { "ft", "bk", "rt", "lf", "tp", "un" };
     if (!vtf || strlen(t) != 8 || t[0] != 'v' || t[2] != ' ' || t[5] != ' ') return t;
+    /* I76.EXE 0x487060 -> 0x487490: every part of the car's tree has the material "V1 BO DY.map" (0x47d2d0 appends
+     * ".map": there is no "V1 BO DY.tmt") swapped by 0x487360 -> 0x47bb20 for the VTF's 13th .MAP name, unless that
+     * name is "null" (0x487360's strncmp with 0x4a90f4); then the face keeps its own colour */
+    if (!strcmp(t, "v1 bo dy")) return vtf->map[12][0] && strncmp(vtf->map[12], "null", 4) ? vtf->map[12] : t;
     int level = t[1] == '1' ? 0 : t[1] == '3' ? 1 : t[1] == '5' ? 2 : -1;
     if (level < 0) return t;
     int slot = -1;
@@ -238,7 +243,7 @@ const char *vtf_resolve(const vtf_def *vtf, const char *t)
         for (int g = 0; g < 4; g++)
             for (int s = 0; s < 6; s++)
                 if (!strncmp(t + 3, grp[g], 2) && !strncmp(t + 6, side[s], 2)) slot = g * 6 + s;
-    if (slot < 0) return t;   /* e.g. "v1 bo dy": the body colour, left to the face's own colour for now */
+    if (slot < 0) return t;
     /* the bumper slots are one pair for all three levels (I76.EXE 0x487060 passes the same two entries) */
     const char *r = vtf->slot[slot >= 24 ? slot : level * 26 + slot];
     return r[0] && strcmp(r, "null") ? r : "";

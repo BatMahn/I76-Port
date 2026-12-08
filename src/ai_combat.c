@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "game.h"
+#include "stab.h"
 
 #define PI_F  3.14159265f
 #define QUARTER_PI 0.785398163f    /* 0x4a57cc */
@@ -165,6 +166,9 @@ static void predict(const game *g, int i, float t, float out[3])
         out[k] = centre + e->right[k] * lx + e->fwd[k] * lz;
     }
 }
+
+float aic_closest(const float p1[3], const float v1[3], const float p2[3], const float v2[3]) { return closest(p1, v1, p2, v2); }
+void  aic_predict(const game *g, int i, float t, float out[3]) { predict(g, i, t, out); }
 
 /* 0x4089d0: the first of the car's weapons that points ahead (within 0.96 of the car's forward axis, not on a
  * turret) - its projectile speed is the lead 0x41d900 allows for; 0 if none */
@@ -381,7 +385,7 @@ int aic_too_many(game *g, int ei, int ti)
 }
 
 /* [0x505458] = 0x421e30(the player's car): set while the player's car has vehicle flag 0x40000 (a jammer's, as
- * termJam names it; 0x421f30 sets it). Nothing in the port sets that flag */
+ * termJam names it; 0x421f30 sets it: special.c) */
 static int jamming(const game *g)
 {
     return g->player >= 0 && (g->ent[g->player].car.flags & 0x40000u) != 0;
@@ -700,6 +704,19 @@ static int aim(game *g, int ei, int ti, const combat_gun *gun)
     }
 }
 
+/* sact.c (0x428e80): 0x413b10 with the skills given - the class-8 guns ask with 1 and 1 */
+int aic_aim_skilled(game *g, int ei, int ti, float skill_d, float skill_c, const combat_gun *gun)
+{
+    switch (gun->family) {
+    case 1: case 2: return aim_gun(g, ei, ti, skill_d, skill_c, gun);
+    case 4:
+        if ((gun->index >= 1 && gun->index <= 3) || (gun->index >= 11 && gun->index <= 13)) return 0;
+        return aim_gun(g, ei, ti, skill_d, skill_c, gun);
+    case 6: return aim_dropper(g, ei, ti);
+    default: return 0;
+    }
+}
+
 void aic_fire(game *g, int ei, int ti)
 {
     combat_gun gun[8];
@@ -720,15 +737,15 @@ int aic_action(game *g, int m, int id, int argc)
     if (id == FSM_ATTACK) {
         /* case 2 of 0x40d0d0 (entity, target[, unused]): 0x40cc10(entity, target, 0) */
         int32_t *me = fsm_ref(g->script, m, vm->arg[0]), *tg = argc > 1 ? fsm_ref(g->script, m, vm->arg[1]) : NULL;
-        int ei = me && *me >= 0 && *me < g->msn->fsm.nentity ? g->script_ent[*me] : -1;
-        int ti = tg && *tg >= 0 && *tg < g->msn->fsm.nentity ? g->script_ent[*tg] : -1;
+        int ei = me && *me >= 0 && *me < g->nscript ? g->script_ent[*me] : -1;
+        int ti = tg && *tg >= 0 && *tg < g->nscript ? g->script_ent[*tg] : -1;
         if (ei >= 0) ai_order(g, ei, ti, AI_ATTACK);
         return -1;
     }
     if (id != FSM_NEARESTENEMY) return -2;
     if (argc < 2) return -1;
     int32_t *me = fsm_ref(g->script, m, vm->arg[0]), *var = fsm_ref(g->script, m, vm->arg[1]);
-    if (!me || !var || *me < 0 || *me >= g->msn->fsm.nentity || g->script_ent[*me] < 0) return -1;
+    if (!me || !var || *me < 0 || *me >= g->nscript || g->script_ent[*me] < 0) return -1;
     /* 0x409590 (entity, variable): the nearest (in x and z) live car of another team - team 0 is left out in a
      * single-player game - into the variable as the script's number for it */
     const game_entity *e = &g->ent[g->script_ent[*me]];
@@ -743,11 +760,11 @@ int aic_action(game *g, int m, int id, int argc)
     }
     if (best < 0) {
         /* none: the variable gets the entity table's next (empty) slot */
-        *var = g->msn->fsm.nentity;
+        *var = g->nscript;
         return -1;
     }
-    for (int k = 0; k < g->msn->fsm.nentity; k++)
-        if (g->script_ent[k] == best) { *var = k; return -1; }
-    /* one the script has no number for is added to its table by the original: not rebuilt */
-    return -2;
+    /* its row in the script's table, a new one if it has none (0x4096b0 .. 0x409762: stab.h) */
+    int k = stab_number(g, best);
+    if (k >= 0) *var = k;
+    return -1;
 }

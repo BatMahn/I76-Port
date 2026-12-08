@@ -23,9 +23,9 @@ else
   SDL3_LIBS   ?= $(shell $(SDL3_PKG) --libs sdl3 2>/dev/null)
 endif
 
-CORE = src/i76fs.c src/bwd2.c src/geo.c src/tex.c src/defs.c src/msn.c src/fsm.c
-DRAW = src/swr.c src/scene.c
-GAME = src/game.c src/ai.c src/ai_combat.c src/col.c src/dyn.c src/fnt.c src/snd.c src/combat.c src/ground.c src/hud.c src/sfx.c src/wreck.c src/proj.c
+CORE = src/i76fs.c src/bwd2.c src/geo.c src/tex.c src/defs.c src/msn.c src/fsm.c src/bookmark.c
+DRAW = src/swr.c src/scene.c src/light.c src/bucket.c src/shadow.c src/facetree.c
+GAME = src/game.c src/ai.c src/ai_combat.c src/col.c src/dyn.c src/fnt.c src/snd.c src/combat.c src/ground.c src/hud.c src/sfx.c src/wreck.c src/proj.c src/wgroup.c src/input.c src/fx.c src/light_game.c src/turret.c src/dash.c src/missions.c src/music.c src/vsnd.c src/radar.c src/debris.c src/flame.c src/hands.c src/melee.c src/sact.c src/handgun.c src/special.c src/radarcam.c src/stab.c
 HDRS = $(wildcard src/*.h)
 
 all: build/i76tool$(EXE) build/i76shot$(EXE) build/i76sim$(EXE)
@@ -34,18 +34,30 @@ build/i76tool$(EXE): tools/i76tool.c $(CORE) $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ tools/i76tool.c $(CORE) $(LDLIBS)
 
-build/i76shot$(EXE): tools/i76shot.c $(CORE) $(DRAW) $(HDRS)
+build/i76shot$(EXE): tools/i76shot.c $(CORE) $(DRAW) src/shell.c $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ tools/i76shot.c $(CORE) $(DRAW) $(LDLIBS)
+	$(CC) $(CFLAGS) -o $@ tools/i76shot.c $(CORE) $(DRAW) src/shell.c $(LDLIBS)
 
-build/i76sim$(EXE): tools/i76sim.c $(CORE) $(DRAW) $(GAME) $(HDRS)
+build/i76sim$(EXE): tools/i76sim.c src/shell.c $(CORE) $(DRAW) $(GAME) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ tools/i76sim.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
+	$(CC) $(CFLAGS) -o $@ tools/i76sim.c src/shell.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
 
 # proj.c's test bench (not built by "all")
 build/projtest$(EXE): tools/projtest.c $(CORE) $(DRAW) $(GAME) $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ tools/projtest.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
+
+	@mkdir -p build
+
+# input.c's test bench (not built by "all"): build/inputtest ../../iso/*.MAP ../../iso/*.DEF; build/inputtest -check <gamedir>
+build/inputtest$(EXE): tools/inputtest.c $(CORE) $(DRAW) $(GAME) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ tools/inputtest.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
+
+# turret.c's test bench (not built by "all")
+build/turrettest$(EXE): tools/turrettest.c $(CORE) $(DRAW) $(GAME) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ tools/turrettest.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
 
 # the game and the viewer: SDL3 3.2.0 or newer (macOS: brew install sdl3)
 ifdef WINDOWS
@@ -54,10 +66,10 @@ else
 SDL3_CHECK = @$(SDL3_PKG) --exists 'sdl3 >= 3.2.0' 2>/dev/null || { echo "SDL3 >= 3.2.0 not found by $(PKG_CONFIG): install SDL3's development files or set SDL3_DIR=<prefix>" >&2; exit 1; }
 endif
 i76: build/i76$(EXE) build/i76view$(EXE)
-build/i76$(EXE): tools/i76.c $(CORE) $(DRAW) $(GAME) $(HDRS)
+build/i76$(EXE): tools/i76.c src/shell.c $(CORE) $(DRAW) $(GAME) $(HDRS)
 	$(SDL3_CHECK)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(SDL3_CFLAGS) -o $@ tools/i76.c src/smk.c $(CORE) $(DRAW) $(GAME) $(SDL3_LIBS) $(LDLIBS)
+	$(CC) $(CFLAGS) $(SDL3_CFLAGS) -o $@ tools/i76.c src/smk.c src/shell.c $(CORE) $(DRAW) $(GAME) $(SDL3_LIBS) $(LDLIBS)
 build/i76view$(EXE): tools/i76view.c $(CORE) $(DRAW) $(HDRS)
 	$(SDL3_CHECK)
 	@mkdir -p build

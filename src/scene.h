@@ -5,8 +5,10 @@
  * What it draws is each object's first part group: full detail, intact (detail levels and damage states are not
  * implemented). Colours go through the mission's palette and LUM table as I76.EXE's span drawers do: the terrain as
  * 0x48e8d0's quadtree with its three detail textures, the roads with their .RTM textures, the sky square, the band
- * under it and the sun or moon (0x407b40), models lit per vertex (0x43aa90) with texel 255 transparent where the face
- * asks for it (ASSUMPTIONS.md lists what is still the port's own).
+ * under it and the sun or moon (0x407b40), models lit per vertex (0x43aa90; by night with light.c's lights) with
+ * texel 255 transparent where the face asks for it, translucent faces through the mission's .TBL (0x434a40 ->
+ * 0x443910), the cars' light parts and headlight masks (0x42d660, 0x4857d0) (ASSUMPTIONS.md lists what is still the
+ * port's own).
  */
 #ifndef I76_SCENE_H
 #define I76_SCENE_H
@@ -27,6 +29,12 @@ int scene_add(scene *s, const char *name, int vehicle, const float right[3], con
 /* put an object somewhere else */
 void scene_move(scene *s, int id, const float right[3], const float up[3], const float fwd[3], const float pos[3]);
 int scene_object_models(const scene *s, int id);
+/* turret.c: add a model (a .GEO by name) to object id, placed in the object's space; returns its index among the
+ * object's models, -1 if it does not load. And move object id's model k within the object's space */
+int scene_object_add_model(scene *s, int id, const char *name, const float right[3], const float up[3], const float fwd[3],
+                           const float pos[3]);
+int scene_object_model_local(scene *s, int id, int k, const float right[3], const float up[3], const float fwd[3],
+                             const float pos[3]);
 /* an object's bounding centre (in its own space) and radius; -1 if it has no models */
 /* one of an object's models as a box in its own space, with where that space is in the world; -1 if none */
 int scene_object_part(scene *s, int id, int k, float lo[3], float hi[3], float *radius, float pos[3], float r[3], float u[3], float f[3]);
@@ -48,6 +56,11 @@ int scene_object_piece(scene *s, int id, int k, scene_part *out);
  * model's vertices (0x46b5a0). -1 if there is no such model */
 int scene_part_model(scene *s, int id, int k, const char *name);
 int scene_part_box_from_model(scene *s, int id, int k);
+/* debris.c: the same for a car part (0x47db20 / 0x482f20); and object id's model k drawing its faces
+ * textured `from` (as the model names it, "v1 ft ft") with texture `to` (0x47bb20 / 0x47c200: the part entity's
+ * texture-swap record; NULL or "": the paint again). -1 if there is no such model or no room (6 a model) */
+int scene_part_state(scene *s, int id, int k, const char *name);
+int scene_part_swap(scene *s, int id, int k, const char *from, const char *to);
 /* every object of the mission; returns how many could not be loaded */
 int scene_add_mission_objects(scene *s);
 int scene_set_palette(scene *s, const char *act);
@@ -55,6 +68,38 @@ void scene_bounds(const scene *s, float lo[3], float hi[3]);   /* of the placed 
 int scene_models(const scene *s);
 /* the mean colour of the mission's sky texture, to clear the picture with before scene_draw; -1 if there is none */
 int scene_sky_colour(const scene *s, uint8_t rgb[3]);
-/* terrain and roads within radius of the camera, all models within radius */
+/* terrain and roads within radius of the camera, all models within radius - everything into I76.EXE's depth buckets
+ * (bucket.h) and painted far to near over the sky (0x407550) */
 void scene_draw(scene *s, swr_target *t, const swr_camera *c, float radius);
+/* light.c's hooks: is the mission's time of day a night one (0x43a090 not 1); a car's light parts (0x42d660: class 71
+ * parts and the headlight mask shown while head, class 72 parts while brake); the frame's point lights (0x43a1f0
+ * kind 0; ignored by day), cleared and added again each frame */
+int  scene_night(const scene *s);
+void scene_vehicle_lights(scene *s, int id, int head, int brake);
+void scene_lights_clear(scene *s);
+void scene_light_point(scene *s, const float pos[3], float range);
+/* shadow.h: the object's class (the mission's OBJ class: 1, 8, 9 vehicles ...): 0x424b90 puts classes 1, 7 and 9 in
+ * list A (type-3 shadows), and a class-9 object's shadow is drawn by 0x4a3a80. 0 (unset): list A if a vehicle */
+void scene_object_class(scene *s, int id, int cls);
+/* dash.c: leave an object out of scene_draw (I76.EXE 0x424550 skips the object a cockpit camera follows) */
+void scene_hide(scene *s, int id, int hidden);
+/* melee.c: the object is taken away for good (0x423eb0) - nothing of it is drawn again */
+void scene_remove(scene *s, int id);
+/* dash.c: one model at a place in the world, lit and coloured as scene_draw's models are, with the paint of object id
+ * (-1: none); hook, if given, may replace a face's texture by name (the dashboard's live panels). Returns the model's
+ * face count, -1 if it does not load */
+int scene_draw_model(scene *s, swr_target *t, const swr_camera *c, int id, const char *model, const float right[3], const float up[3],
+                     const float fwd[3], const float pos[3], tex_image *(*hook)(void *ctx, const char *name), void *ctx);
+/* fx.c: a function scene_draw calls after the objects (the effects; what it draws through scene_draw_effect,
+ * scene_draw_model and scene_draw_smoke goes into the depth buckets with the rest); and one model drawn with the given rows and position, its
+ * faces textured `from` shown with `to` instead (NULL: as they are); -1 if the model does not load */
+typedef void (*scene_overlay_fn)(void *ctx, swr_target *t, const swr_camera *c, float radius);
+void scene_set_overlay(scene *s, scene_overlay_fn fn, void *ctx);
+const geo_model *scene_model(scene *s, const char *name);
+const uint8_t *scene_palette(const scene *s);
+int scene_draw_effect(scene *s, swr_target *t, const swr_camera *c, const char *model, const float r[3], const float u[3],
+                      const float f[3], const float p[3], const char *from, const char *to);
+/* fx.c: a smoke particle as swr_sprite_tbl draws it; from the overlay it goes into scene_draw's depth buckets */
+void scene_draw_smoke(scene *s, swr_target *t, float x0, float y0, float x1, float y1, float iz, const tex_image *tex,
+                      const uint8_t *pal, const uint8_t *tbl);
 #endif

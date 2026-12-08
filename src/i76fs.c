@@ -19,6 +19,7 @@ struct i76fs {
     int     n, cap;
     int    *sorted;    /* indices by name */
     int     nsorted;
+    struct memfile { char name[64]; uint8_t *d; size_t len; struct memfile *next; } *mem;   /* i76fs_put */
 };
 
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -189,6 +190,7 @@ void i76fs_close(i76fs *fs)
 {
     if (!fs) return;
     if (fs->zfs) fclose(fs->zfs);
+    while (fs->mem) { struct memfile *m = fs->mem; fs->mem = m->next; free(m->d); free(m); }
     free(fs->ent);
     free(fs->sorted);
     free(fs);
@@ -207,8 +209,43 @@ static FILE *open_loose(i76fs *fs, const char *name)
     return NULL;
 }
 
+/* the files the shell writes into Addon\ (I76SHELL.DLL 0x1001d6a0: addon\vehscn.vcf), kept in memory: found first */
+static struct memfile *find_mem(const i76fs *fs, const char *name)
+{
+    char l[64];
+    lower(l, sizeof l, name);
+    for (struct memfile *m = fs->mem; m; m = m->next)
+        if (!strcmp(m->name, l)) return m;
+    return NULL;
+}
+
+int i76fs_put(i76fs *fs, const char *name, const uint8_t *d, size_t len)
+{
+    struct memfile *m = find_mem(fs, name);
+    uint8_t *c = malloc(len + 1);
+    if (!c) return -1;
+    memcpy(c, d, len);
+    c[len] = 0;
+    if (!m) {
+        if (!(m = calloc(1, sizeof *m))) { free(c); return -1; }
+        lower(m->name, sizeof m->name, name);
+        m->next = fs->mem;
+        fs->mem = m;
+    }
+    free(m->d);
+    m->d = c;
+    m->len = len;
+    return 0;
+}
+
 uint8_t *i76fs_read(i76fs *fs, const char *name, size_t *len)
 {
+    struct memfile *m = find_mem(fs, name);
+    if (m) {
+        uint8_t *p = malloc(m->len + 1);
+        if (p) { memcpy(p, m->d, m->len + 1); if (len) *len = m->len; }
+        return p;
+    }
     FILE *f = open_loose(fs, name);
     if (f) {
         uint8_t *p = NULL;
@@ -235,6 +272,7 @@ uint8_t *i76fs_read(i76fs *fs, const char *name, size_t *len)
 
 int i76fs_exists(i76fs *fs, const char *name)
 {
+    if (find_mem(fs, name)) return 1;
     char l[64];
     lower(l, sizeof l, name);
     if (lookup(fs, l) >= 0) return 1;

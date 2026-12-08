@@ -1,4 +1,6 @@
 #include "game.h"
+#include "missions.h"
+#include "light.h"
 #include "ai_combat.h"
 
 #include <ctype.h>
@@ -7,9 +9,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "defs.h"
+#include "fx.h"
+#include "debris.h"
 #include "ground.h"
+#include "radar.h"
+#include "sact.h"
+#include "special.h"
+#include "melee.h"
 
 static void logf_(game *g, const char *fmt, ...)
 {
@@ -86,6 +95,8 @@ static void car_step(game *g, game_entity *e, float dt)
     if (c->hit) sfx_play(g, "vtcoll.wav", (int)(e - g->ent));   /* 0x472890 */
     if (c->hit) combat_ground_hit(g, (int)(e - g->ent));   /* 0x472890 -> 0x45d7c0 */
     c->hit = 0;
+    if (c->wrecked && !e->dead) { logf_(g, "destroyed on its roof: %s", e->def->name); wreck_destroy_vehicle(g, (int)(e - g->ent)); }   /* 0x46fe20 -> 0x42b790 */
+    c->wrecked = 0;
     if (e->scene_id >= 0) scene_move(g->scn, e->scene_id, e->right, e->up, e->fwd, e->pos);
 }
 
@@ -94,7 +105,7 @@ static void car_step(game *g, game_entity *e, float dt)
 static game_entity *script_entity(game *g, int machine, uint32_t ref)
 {
     int32_t *v = fsm_ref(g->script, machine, ref);
-    if (!v || *v < 0 || *v >= g->msn->fsm.nentity) return NULL;
+    if (!v || *v < 0 || *v >= g->nscript) return NULL;
     int i = g->script_ent[*v];
     return i < 0 ? NULL : &g->ent[i];
 }
@@ -329,10 +340,9 @@ static int world_action(void *user, fsm_run *run, int m, int id, int argc)
         return e && e->has_car ? (e->car.flags & DYN_AIRBORNE) != 0 : 0;
     }
     case FSM_STARTCAR: {
-        /* 0x42d5a0 sets the starter going (flag 8, and a time); the port's engine has no starter yet and is
-         * simply running */
+        /* 0x42d5a0 sets the starter going (flag 8, and a time): vsnd.c */
         game_entity *e = script_entity(g, m, vm->arg[0]);
-        if (e && e->has_car) e->car.flags |= DYN_ENGINE_ON;
+        if (e && e->has_car) vsnd_start_car(g, (int)(e - g->ent));
         return -1;
     }
     case FSM_SETLIGHTS: {
@@ -393,6 +403,8 @@ static int world_action(void *user, fsm_run *run, int m, int id, int argc)
     default: {
         int r = combat_action(g, m, id, argc);    /* combat.c: hpLesser, isShot, destroy, allBlgDead ... */
         if (r == -2) r = aic_action(g, m, id, argc);   /* ai_combat.c: attack, nearestEnemy */
+        if (r == -2) r = missions_action(g, m, id, argc);   /* missions.c: isWithinEnemy */
+        if (r == -2) r = sact_action(g, m, id, argc);       /* sact.c: triggerGate, setHeliHeight, cameras ... */
         if (r != -2) return r;
         g->unhandled[id >= 0 && id < FSM_ACTION_COUNT ? id : FSM_ACTION_COUNT]++;
         return -1;
@@ -411,38 +423,44 @@ static int same_raw(const uint8_t *a, const uint8_t *b)
     return 1;
 }
 
+/* 0x453a70: one line of the notepad file into buf (at most n - 1 characters): one CR or LF at the start is passed
+ * over, the line runs to the next CR or LF, and the white space after it (blank lines included) is passed over */
+static int npt_line(const char **p, size_t *left, char *buf, int n)
+{
+    if (!*left) return 0;
+    if (**p == '\n' || **p == '\r') { (*p)++; (*left)--; }
+    int k = 0;
+    while (*left && k < n - 1 && **p != '\n' && **p != '\r') { buf[k++] = *(*p)++; (*left)--; }
+    buf[k] = 0;
+    while (*left && k < n - 1 && isspace((unsigned char)**p)) { (*p)++; (*left)--; k++; }
+    return 1;
+}
+
 static void load_objectives(game *g)
 {
     size_t len = 0;
     char *t = (char *)i76fs_read(g->fs, g->msn->notepad, &len);
     if (!t) return;
-    /* the notepad file: one objective per line, "(HIDDEN)" in front of those not shown at the start; the list ends
-     * at the first empty line (the failure texts follow "(failure)") */
-    for (char *p = t; *p && g->nobjective < GAME_OBJECTIVES;) {
-        char *e = p + strcspn(p, "\r\n");
-        size_t n = (size_t)(e - p);
-        if (n == 0 || !strncmp(p, "(failure)", 9)) break;
-        int hidden = n >= 8 && (!strncmp(p, "(HIDDEN)", 8) || !strncmp(p, "(hidden)", 8));
-        if (hidden) { p += 8; n -= 8; }
-        if (n >= sizeof g->objective[0]) n = sizeof g->objective[0] - 1;
-        memcpy(g->objective[g->nobjective], p, n);
-        g->objective[g->nobjective][n] = 0;
-        g->objective_state[g->nobjective++] = hidden ? OBJ_HIDDEN : 0;
-        p = e + strspn(e, "\r");
-        if (*p == '\n') p++;
-    }
-    /* after the line "(failure)": the reasons a mission can be lost for, which failAllObj picks by number */
-    char *f = strstr(t, "(failure)");
-    if (f) {
-        f += strcspn(f, "\r\n");
-        while (*f && g->nfailure < GAME_FAILURES) {
-            f += strspn(f, "\r\n");
-            size_t n = strcspn(f, "\r\n");
-            if (!n) break;
-            if (n >= sizeof g->failure[0]) n = sizeof g->failure[0] - 1;
-            memcpy(g->failure[g->nfailure], f, n);
-            g->failure[g->nfailure++][n] = 0;
-            f += strcspn(f, "\r\n");
+    /* 0x41e5e0: the notepad file, line by line (0x453a70, 256 bytes): at most 6 lines of objectives - "(hidden)"
+     * (any case, 0x496140 is strnicmp) in front of one not shown at the start, the white space after it passed
+     * over; a "(failure)" line (any case, it counts among the 6) starts at most 16 failure texts, which failAllObj
+     * picks by number */
+    const char *p = t;
+    char line[256];
+    int budget = 6, failures = 0;
+    while (npt_line(&p, &len, line, (int)sizeof line)) {
+        if (budget-- == 0) break;
+        const char *q = line;
+        int hidden = 0;
+        if (!failures) {
+            if (!strncasecmp(line, "(hidden)", 8)) { hidden = 1; q = line + 8; while (isspace((unsigned char)*q)) q++; }
+            else if (!strncasecmp(line, "(failure)", 9)) { failures = 1; budget = 16; continue; }
+        }
+        if (failures) {
+            if (g->nfailure < GAME_FAILURES) snprintf(g->failure[g->nfailure++], sizeof g->failure[0], "%.*s", (int)sizeof g->failure[0] - 1, q);
+        } else if (g->nobjective < GAME_OBJECTIVES) {
+            snprintf(g->objective[g->nobjective], sizeof g->objective[0], "%.*s", (int)sizeof g->objective[0] - 1, q);
+            g->objective_state[g->nobjective++] = hidden ? OBJ_HIDDEN : 0;
         }
     }
     free(t);
@@ -502,7 +520,24 @@ static void car_setup(game *g, game_entity *e, int player)
     dyn_place(c, &w);
 }
 
-game *game_new(i76fs *fs, const char *mission, char *err, size_t errn)
+void game_car_setup(game *g, int ent) { car_setup(g, &g->ent[ent], ent == g->player); }   /* melee.c */
+
+game *game_new(i76fs *fs, const char *mission, char *err, size_t errn) { return game_new_car(fs, mission, NULL, err, errn); }
+
+/* I76.EXE 0x485030 (OBJ classes 1, 8, 9): an object with the player's flag (0x42e620: 0x10) is loaded from the car
+ * file the shell handed over (0x58dcd0: its name without folder and extension, ".vcf" added - 0x495fe0) */
+static void player_car_name(msn_object *o, const char *car)
+{
+    const char *b = car, *p;
+    for (p = car; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1;
+    const char *dot = strrchr(b, '.');
+    size_t n = dot ? (size_t)(dot - b) : strlen(b);
+    if (n >= sizeof o->name) n = sizeof o->name - 1;
+    memcpy(o->name, b, n);
+    o->name[n] = 0;
+}
+
+game *game_new_car(i76fs *fs, const char *mission, const char *car, char *err, size_t errn)
 {
     game *g = calloc(1, sizeof *g);
     if (!g) return NULL;
@@ -510,12 +545,15 @@ game *game_new(i76fs *fs, const char *mission, char *err, size_t errn)
     g->player = -1;
     g->autopilot = -1;
     g->autopilot_gap = -12.0f;
+    g->autopilot_path = -1;
     ai_world_init(&g->ai);
     g->msn = msn_load(fs, mission, err, errn);
     if (!g->msn) { ai_world_free(&g->ai); free(g); return NULL; }
     g->scn = scene_new(fs, g->msn);
     g->ent = calloc((size_t)g->msn->nobject + 1, sizeof *g->ent);
-    g->script_ent = calloc((size_t)g->msn->fsm.nentity + 1, sizeof *g->script_ent);
+    g->script_cap = g->msn->fsm.nentity + 1;
+    g->nscript = g->msn->fsm.nentity;
+    g->script_ent = calloc((size_t)g->script_cap, sizeof *g->script_ent);
     if (!g->scn || !g->ent || !g->script_ent) { snprintf(err, errn, "out of memory"); game_free(g); return NULL; }
     for (int i = 0; i < g->msn->nobject; i++) {
         const msn_object *o = &g->msn->object[i];
@@ -529,9 +567,12 @@ game *game_new(i76fs *fs, const char *mission, char *err, size_t errn)
         e->yaw = atan2f(o->fwd[0], o->fwd[2]);
         e->scene_id = -1;
         if (!strcmp(o->name, "spawn") || !strcmp(o->name, "regen")) continue;
+        if (car && car[0] && e->vehicle && (o->flags & 0x10)) player_car_name(&g->msn->object[i], car);   /* the shell's car */
         if (e->vehicle || msn_is_structure(o->cls)) e->scene_id = scene_add(g->scn, o->name, e->vehicle, o->right, o->up, o->fwd, o->pos);
+        scene_object_class(g->scn, e->scene_id, (int)o->cls);   /* shadow.h: list A / B, class 9 */
         if (e->vehicle && (o->flags & 0x10) && g->player < 0) g->player = g->nent - 1;
     }
+    melee_new(g);                /* melee.c: a melee map's cars at its spawn points (0x401290, 0x407070) */
     g->ground = ground_new(g);   /* 0x469c10 -> 0x477200: the drivable structure surfaces, before any car is placed */
     for (int i = 0; i < g->nent; i++)
     {
@@ -554,7 +595,10 @@ game *game_new(i76fs *fs, const char *mission, char *err, size_t errn)
     if (!g->sound) { snprintf(err, errn, "out of memory"); game_free(g); return NULL; }
     g->combat = combat_new(g);
     g->wreck = wreck_new(g);
+    fx_new(g);                                     /* fx.c: sets g->fx */
+    g->debris = debris_new(g);                     /* debris.c */
     g->sfx = sfx_new();
+    g->sact = sact_new(g);                         /* sact.c: the gates (0x4330e0, 0x432b90) */
     g->script = fsm_start(&g->msn->fsm, world_action, g);
     if (!g->script) { snprintf(err, errn, "out of memory"); game_free(g); return NULL; }
     return g;
@@ -566,6 +610,13 @@ void game_free(game *g)
     fsm_free(g->script);
     combat_free(g->combat);
     wreck_free(g->wreck);
+    fx_free(g->fx);
+    debris_free(g->debris);
+    g->fx = NULL;
+    radar_free(g->radar);
+    special_free(g->special);
+    sact_free(g->sact);
+    melee_free(g->melee);
     for (int i = 0; i < g->nent; i++) free(g->ent[i].ai);
     ai_world_free(&g->ai);
     fnt_free(g->font);
@@ -597,14 +648,21 @@ void game_tick(game *g, const game_input *in, float dt)
     if (dt > 0.25f) dt = 0.25f;
     g->ai.dt = dt;
     g->collisions += game_collide(g, dt);      /* 0x469db0: first in the frame (0x401290), before the keys and the steps */
-    if (g->player >= 0 && g->autopilot >= 0 && !g->cine && g->time > 1.0) {
+    if (g->player >= 0 && (g->autopilot >= 0 || g->autopilot_path >= 0) && !g->cine && g->time > 1.0) {
         /* testing: the player's car is handed to a driver told to follow, twelve units behind */
         game_entity *e = &g->ent[g->player];
         if (e->ai) {
             e->car.flags |= DYN_ENGINE_ON;
             e->ai->off_x = 0;
             e->ai->off_z = g->autopilot_gap;
-            ai_order(g, g->player, g->autopilot, AI_FOLLOW);
+            if (g->autopilot_path >= 0) {
+                /* testing: or told to drive a path, as the script's goto does (case 4 of 0x40d0d0) */
+                e->ai->want_path = g->autopilot_path;
+                e->ai->speed = g->autopilot_speed;
+                ai_order(g, g->player, -1, AI_GOTO);
+            } else {
+                ai_order(g, g->player, g->autopilot, g->autopilot_attack ? AI_ATTACK : AI_FOLLOW);
+            }
             car_step(g, e, dt);
         }
     } else if (g->player >= 0) {
@@ -614,10 +672,20 @@ void game_tick(game *g, const game_input *in, float dt)
         /* While the script holds the camera (pushCam .. popCam) it also drives the player's car - T01 opens with
          * `goto` on it - and the keys are left alone. That the original shuts the keys out exactly then is the
          * port's reading (ASSUMPTIONS.md) */
-        if (!g->cine) {
+        if (!g->cine && !sact_driven(g, g->player)) {   /* sact.c: 0x505494, a driveControl on the player's car */
             /* 0x481d00, once a frame: the keys' ramps, the handbrake, the gear selector */
             dyn_keys(c, in->up, in->down, in->right, in->left, dt);
+            if (!in->up && !in->down && !in->right && !in->left) {
+                /* 0x481d77: no key held - the analog throttle and steer (input.h; 0 with none bound), x 1/65536 */
+                c->throttle = (float)in->throttle_axis * 1.52587890625e-05f;
+                c->steer = (float)in->steer_axis * 1.52587890625e-05f;
+                if (c->throttle > 0.9999f) c->throttle = 0.9999f;
+                if (c->throttle < -0.9999f) c->throttle = -0.9999f;
+                if (c->steer > 0.9999f) c->steer = 0.9999f;
+                if (c->steer < -0.9999f) c->steer = -0.9999f;
+            }
             c->ebrake = in->ebrake;
+            vsnd_keys(g, in->horn, in->start_engine);   /* 0x481d00 -> 0x476420, +0xec (vsnd.c) */
             if (in->shift_up && c->mode < 5) c->mode++;        /* 0x42d520 */
             if (in->shift_down && c->mode > 0) c->mode--;      /* 0x42d540 */
             c->direction = c->mode == DYN_MODE_REVERSE ? -1.0f : 1.0f;
@@ -638,12 +706,19 @@ void game_tick(game *g, const game_input *in, float dt)
         if (e->scene_id >= 0) scene_move(g->scn, e->scene_id, e->right, e->up, e->fwd, e->pos);
     }
     for (int i = 0; i < g->nent; i++)
-        if (i != g->player && g->ent[i].has_car && g->ent[i].ai && g->ent[i].ai->depth >= 0) car_step(g, &g->ent[i], dt);
+        if (i != g->player && g->ent[i].has_car && g->ent[i].ai && (g->ent[i].ai->depth >= 0 || sact_driven(g, i))) car_step(g, &g->ent[i], dt);
     wreck_tick(g, dt);                             /* wreck.c: falls, surface wear, flying signs */
-    combat_tick(g, in->fire, dt);                  /* 0x455d90, 0x4597a0: weapons and projectiles */
+    sact_tick(g, dt);                              /* sact.c: the moving gates (0x432c70) */
+    radar_tick(g, dt);                             /* radar.c: 0x4202d0, the contacts and the target the turrets turn to */
+    combat_tick(g, in->fire | wgroup_tick(g, in), dt);   /* 0x455d90 (wgroup.c: the groups), 0x4597a0: weapons and projectiles */
+    fx_tick(g, dt);                                /* 0x47e9a0: the effects' frames; 0x46e360: the smoke */
+    debris_tick(g, dt);                            /* debris.c: wrecks' tails (0x42b830), flying pieces, flashes */
+    light_tick(g);                                 /* light.c: 0x42d660's light parts, the projectiles' lights */
     g->time += dt;
+    ai_frame_begin(g);                         /* 0x409020: the cars' reach, before the script's orders */
     /* the script: every machine once per frame (how often the original runs them is not traced yet) */
     for (int m = 0; m < fsm_machines(g->script); m++) fsm_run_machine(g->script, m);
+    melee_frame(g);                            /* melee.c: 0x409020 runs 0x408e20 instead of the script in a melee */
     ai_frame_end(g);
     sfx_frame(g, dt);                              /* 0x466b70: the placed sounds, engines among them */
     if (g->ending && g->time >= g->end_time) {
@@ -654,6 +729,7 @@ void game_tick(game *g, const game_input *in, float dt)
 
 void game_camera(const game *g, swr_camera *cam, float distance, float height)
 {
+    if (sact_camera(g, cam)) return;               /* sact.c: camF12, camPosDir / camTransDir */
     if (g->cine && g->cam_mode) {
         /* the script's camera */
         float p[3], d[3];

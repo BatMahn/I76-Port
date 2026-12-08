@@ -66,6 +66,8 @@ typedef struct {
     char      name[21];
     float     mass;        /* the bare vehicle; components add theirs */
     float     drag;        /* VDFC +56 */
+    uint32_t  kind;        /* VDFC +24: the vehicle kind, 0x4856b0 -> vehicle +0x47c (1 cars ... 5 trucks, 6 tank, 7 helicopters,
+                            * 8 turrets, 9 Armadillo); picks the horn (0x476380) and, for 5 - 7, the engine sound (0x476310) */
     def_parts geo;         /* 28 groups */
     def_loc   wheel[6];
     int       nwheel;

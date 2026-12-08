@@ -10,7 +10,10 @@
 #include <string.h>
 
 #include "bwd2.h"
+#include "flame.h"
+#include "fx.h"
 #include "game.h"
+#include "special.h"
 
 #define PROJ_MAX     1024
 #define PROJ_PER_KIND 160          /* the type record's +0x2c (0x458c50: 0xa0): past it the oldest goes (0x458f40) */
@@ -28,14 +31,15 @@ typedef struct {
     float    lv[3];                /* +0x14: velocity in its own frame */
     float    maxspeed, pull;       /* +0x38 (ORDF +4); the type's +0x38 (ORDF +8) */
     float    travelled;            /* +0x40 */
-    char     xdf[4][14];           /* ORDF names 1, 3, 5, 7: the effect on the ground, a car, a building, the rest */
+    char     xdf[8][14];           /* ORDF names 1, 3, 5, 7: the effect on the ground, a car, a building, the rest;
+                                    * [4 + k] names 2, 4, 6, 8: their sounds (0x45c950 -> 0x468640) */
 } pshot;
 
 typedef struct { int active; float p[3], timer; } bomblet;
 typedef struct {                   /* 0x45e4e0's record (0x124 bytes) */
     int used, shooter, damage, count;
     uint16_t types;
-    char xdf[4][14];
+    char xdf[8][14];               /* the shot's effects and their sounds */
     bomblet b[14];
 } cluster;
 
@@ -54,6 +58,7 @@ typedef struct {                   /* 0x46d160's record (0x360 bytes) */
     char     xdf[14];              /* +0x38: the type's +0x80 (ORDF name 3) */
     int      has_prev;             /* +0x88 */
     float    tip[3];               /* +0x70: the last point of the last frame (+0x48's matrix position) */
+    flame_pic pic;                 /* flame.c: +0x28 .. +0x34, +0x8c (the picture) */
 } flame;
 
 struct proj_sys {
@@ -68,8 +73,11 @@ struct proj_sys {
     int      nx;
     flame    f[MAX_FLAME];
     int      fcur;                 /* 0x4dcdac */
+    flame_art *fart;               /* flame.c: 0x46ce90's pictures */
     int      trace;
     proj_stats st;
+    int      cam;                  /* 0x573484: the player's last shot of kinds 2 - 5, 7, 8 (its record), -1 none */
+    unsigned cam_seq;
 };
 
 /* ---- small helpers ---- */
@@ -239,6 +247,7 @@ static const xdf_info *xdf_get(game *g, proj_sys *p, const char *name)
 static void explode(game *g, proj_sys *p, const char *name, int attacker, const float at[3])
 {
     if (is_null(name)) return;
+    fx_spawn_xdf(g, name, at);                     /* fx.c: 0x4540d0's picture */
     const xdf_info *x = xdf_get(g, p, name);
     p->st.explosions++;
     if (!x || !x->ok || x->damage == 0) return;
@@ -270,14 +279,38 @@ static void explode(game *g, proj_sys *p, const char *name, int attacker, const 
     }
 }
 
+/* fx.c's way in: 0x4540d0 for a wreck or a structure (attacker -1: 0x4543a0 leaves the record's +0 at 0) */
+void proj_explode(game *g, const char *xdf, int attacker, const float at[3])
+{
+    proj_sys *p = combat_proj(g);
+    if (p) explode(g, p, xdf, attacker, at);
+}
+
+static void hit_effect(game *g, proj_sys *p, char xdf[8][14], int attacker, const float at[3], int cls);
+
+/* 0x4609d0's hit (kinds 1, 6, 18, combat.c): 0x45c950 two units back along the step from `from` to `at` */
+void proj_bullet_hit(game *g, const gdf_def *d, int attacker, const float from[3], const float at[3], int cls)
+{
+    proj_sys *p = combat_proj(g);
+    if (!p) return;
+    char x[8][14];
+    for (int k = 0; k < 4; k++) snprintf(x[k], sizeof x[k], "%s", d->ord_name[1 + 2 * k]);
+    for (int k = 0; k < 4; k++) snprintf(x[4 + k], sizeof x[k], "%s", d->ord_name[2 + 2 * k]);
+    float u[3] = { at[0] - from[0], at[1] - from[1], at[2] - from[2] }, l = len3(u), e[3];
+    for (int i = 0; i < 3; i++) e[i] = l > 0 ? at[i] - u[i] / l * 2.0f : at[i];
+    hit_effect(g, p, x, attacker, e, cls);
+}
+
 /* 0x45c950: the type's effect for what was hit (class -1: the ground) */
-static void hit_effect(game *g, proj_sys *p, char xdf[4][14], int attacker, const float at[3], int cls)
+static void hit_effect(game *g, proj_sys *p, char xdf[8][14], int attacker, const float at[3], int cls)
 {
     /* by class - 1: the byte table 0x45cb50 (0 1 2 3 7 7 7 4 4 7 5 6) into the jumps 0x45cb30 (+0x80, +0x98, +0xb0,
      * +0x80, +0x80, +0xb0, +0x98, none): 1 / 4 / 8 / 9 the car's, 2 / 12 the building's, 3 / 11 the rest's */
     static const signed char slot[12] = { 1, 2, 3, 1, -1, -1, -1, 1, 1, -1, 3, 2 };
     int k = cls == -1 ? 0 : cls >= 1 && cls <= 12 ? slot[cls - 1] : -1;
     if (k >= 0) explode(g, p, xdf[k], attacker, at);
+    /* 0x468640(the sound, the effect's object): only when 0x4540d0 made one (its name is not "null"); loud, left there */
+    if (k >= 0 && !is_null(xdf[k]) && !is_null(xdf[4 + k])) sfx_play_at(g, xdf[4 + k], at);
 }
 
 /* ---- the cars ---- */
@@ -288,6 +321,14 @@ static void oil_car(game *g, proj_sys *p, int ent)
     if (!g->ent[ent].has_car || g->ent[ent].def->cls != 1) return;
     p->oil[ent] = 2.0f;
     g->ent[ent].car.flags |= 0x80000400u;
+}
+
+void proj_car_timer(game *g, int ent, unsigned flags, float t)
+{
+    proj_sys *p = combat_proj(g);
+    if (!p || ent < 0 || ent >= g->nent || ent >= p->nent || !g->ent[ent].has_car) return;
+    p->oil[ent] = t;
+    g->ent[ent].car.flags |= flags | 0x80000000u;
 }
 
 /* 0x475db0 -> 0x476020: a mine or blox under a car throws it: the spin of the corner it went off at (table 0x4a66b8)
@@ -324,6 +365,8 @@ proj_sys *proj_new(game *g)
     for (int i = 0; i <= g->nent; i++) p->radar[i] = -1;
     for (int i = 0; i < MAX_FLAME; i++) p->f[i].gun = -1;
     p->dt = 1.0f / 30;
+    p->cam = -1;
+    p->fart = flame_art_load(g->fs);               /* 0x401290 -> 0x46ce90 */
     return p;
 }
 
@@ -332,6 +375,7 @@ void proj_free(proj_sys *p)
     if (!p) return;
     free(p->oil);
     free(p->radar);
+    flame_art_free(p->fart);
     free(p);
 }
 
@@ -467,6 +511,7 @@ static void flame_shot(game *g, proj_sys *p, int ent, const float gm[12], int mo
         f->mode = mode;
         f->count = 1;                              /* +0x14 = 1, +0x18 = +0x1c = 0 */
         f->damage = damage;
+        flame_pic_reset(&f->pic);                  /* 0x46d160: +0x28 .. +0x34 = 0 */
         snprintf(f->xdf, sizeof f->xdf, "%s", xdf);
         (void)g;
     }
@@ -549,7 +594,9 @@ static void flame_frame(game *g, proj_sys *p)
         D.amount[2] = (int32_t)((double)f->damage * dt);   /* fild qword x frame time, ftol */
         if (D.amount[2] == 0) D.amount[2] = 1;
         memcpy(tip, f->tip, sizeof tip);
+        flame_pic_begin(&f->pic, n);               /* flame.c: the cross-sections, slot l - 1 (the head is 0) */
         do {
+            flame_pic_point(&f->pic, (f->head + l) % FLAME_RING, M, P, exploded);
             l++;
             float vy = t * t * -9.8f * 0.65f + F[1], V[3] = { F[0], vy, F[2] }, A[3];
             t += tstep;
@@ -564,6 +611,7 @@ static void flame_frame(game *g, proj_sys *p)
                         float a[3] = { F[0] + P[0], vy + P[1], F[2] + P[2] };
                         for (int j = 0; j < 3; j++) V[j] += (tip[j] - a[j]) * k;
                     } else {
+                        flame_pic_meet(&f->pic, n, (f->head + l - 1) % FLAME_RING);
                         V[0] = F[0] * 0.125f;
                         V[1] = 0.01f;
                         V[2] = F[2] * 0.125f;
@@ -577,9 +625,19 @@ static void flame_frame(game *g, proj_sys *p)
         segs += l;
         memcpy(f->tip, P, sizeof f->tip);          /* +0x48 <- the gun's matrix with the last point as position */
         f->has_prev = 1;
+        flame_pic_end(&f->pic, f->head, f->tail, f->mode);
     }
     p->st.flames = live;
     p->st.flame_segments = segs;
+}
+
+/* fx.c's overlay: every stream's picture (flame.c) */
+void proj_flame_draw(game *g, swr_target *t, const swr_camera *c)
+{
+    proj_sys *p = combat_proj(g);
+    if (!p || !p->fart || !g->scn) return;
+    for (int i = 0; i < MAX_FLAME; i++)
+        if (p->f[i].gun >= 0 && p->f[i].head != p->f[i].tail) flame_pic_draw(&p->f[i].pic, p->fart, t, c, scene_palette(g->scn));
 }
 
 void proj_fire(game *g, int ent, const float gm[12], const gdf_def *d, int n, float t)
@@ -623,11 +681,14 @@ void proj_fire(game *g, int ent, const float gm[12], const gdf_def *d, int n, fl
     s->maxspeed = d->ord_4;
     s->pull = d->ord_8;
     for (int k = 0; k < 4; k++) snprintf(s->xdf[k], sizeof s->xdf[k], "%s", d->ord_name[1 + 2 * k]);
+    for (int k = 0; k < 4; k++) snprintf(s->xdf[4 + k], sizeof s->xdf[k], "%s", d->ord_name[2 + 2 * k]);
     muzzle(g, p, ent, gm, d, s->m, s->pos);
     if (kind == 3 && target >= 0) aim_at(g, s, target);
     for (int i = 0; i < 3; i++) (void)crand(p);    /* the tumble rates */
     if (g->ent[ent].has_car)
         for (int i = 0; i < 3; i++) s->pos[i] -= g->ent[ent].car.vel[i] * t;
+    /* 0x458f40 -> 0x45c8e0: the shot a PRESET_VIEW_5 camera follows (0x406d40), for a shooter with entity flag 0x10 */
+    if ((kind == 2 || kind == 3 || kind == 4 || kind == 5 || kind == 7 || kind == 8) && ent == g->player) { p->cam = freei; p->cam_seq = s->seq; }
     s->life = s->life0 = d->life != 0 ? d->life : 5.0f;
     s->lv[2] = (kind == 14 || kind == 15 || kind == 16 || kind == 19) ? 5.0f : d->speed;
     if (p->trace)
@@ -653,6 +714,12 @@ void proj_set_radar_target(game *g, int ent, int target)
 {
     proj_sys *p = combat_proj(g);
     if (p && ent >= 0 && ent < p->nent) p->radar[ent] = target;
+}
+
+int proj_radar_target(const game *g, int ent)
+{
+    const proj_sys *p = g->combat ? combat_proj((game *)g) : NULL;
+    return p && ent >= 0 && ent < p->nent ? p->radar[ent] : -1;
 }
 
 /* ---- the updates ---- */
@@ -692,7 +759,7 @@ static int fly(game *g, proj_sys *p, pshot *s, float dt)
     if (s->kind == 8 && s->target >= 0) {
         /* 0x421e30 / 0x42d340: a target gone (here: a dead car) is let go */
         const game_entity *t = &g->ent[s->target];
-        if (t->dead || (t->has_car && (t->car.flags & 0x20))) s->target = -1;
+        if (t->dead || (t->has_car && (t->car.flags & 0x20)) || special_jammed(g, s->target)) s->target = -1;
     }
     if (s->kind == 8 && s->target >= 0) {
         /* toward the target by at most 0.75 x sin(error), and no more than 3, 15 or 20 degrees' sine a frame
@@ -945,6 +1012,28 @@ void proj_trace(game *g, int on)
 {
     proj_sys *p = combat_proj(g);
     if (p) p->trace = on;
+}
+
+int proj_camera_shot(const game *g)
+{
+    /* 0x45c910; the record's end clears it (0x459b50 -> 0x45c8f0): here the record no longer holds that shot */
+    const proj_sys *p = g->combat ? combat_proj((game *)g) : NULL;
+    if (!p || p->cam < 0 || p->cam >= PROJ_MAX || !p->s[p->cam].used || p->s[p->cam].seq != p->cam_seq) return -1;
+    return (int)(p->cam_seq & 0x7fffffff);
+}
+
+int proj_shot_frame(const game *g, int shot, float m[12])
+{
+    const proj_sys *p = g->combat ? combat_proj((game *)g) : NULL;
+    if (!p || shot < 0) return -1;
+    for (int i = 0; i < PROJ_MAX; i++) {
+        const pshot *s = &p->s[i];
+        if (!s->used || (int)(s->seq & 0x7fffffff) != shot) continue;
+        memcpy(m, s->m, 9 * sizeof *m);
+        memcpy(m + 9, s->pos, 3 * sizeof *m);
+        return 0;
+    }
+    return -1;
 }
 
 int proj_get(const game *g, int k, int *kind, float pos[3], float *travelled, float *age)

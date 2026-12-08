@@ -46,6 +46,8 @@ typedef struct combat_sys combat_sys;
 
 combat_sys *combat_new(struct game *g);
 void    combat_free(combat_sys *c);
+/* melee.c: the entity's slot holds a new car - its hit points, armour and weapons as made */
+void    combat_vehicle_reset(struct game *g, int ent);
 /* once a frame, after the cars have moved: the weapons and their projectiles. fire: bit k pulls the trigger of
  * the player's k-th weapon (the order of its WEPN chunks) this frame */
 void    combat_tick(struct game *g, unsigned fire, float dt);
@@ -59,6 +61,9 @@ void    combat_contact(struct game *g, int target, int part, int source, const f
                        const float point[3]);
 /* the script's combat actions (0x40d0d0's cases); -2 if id is not one of them */
 int     combat_action(struct game *g, int machine, int id, int argc);
+/* sact.c: a structure object destroyed whole (0x430750 -> 0x430900 on the object), and its SDFC sound */
+void    combat_object_destroyed(struct game *g, int ent);
+const char *combat_structure_sound(const struct game *g, int ent);
 /* measurements for the test harness */
 typedef struct {
     int shots, hits, ground_hits, projectiles, parts_destroyed, objects_destroyed;
@@ -73,11 +78,16 @@ int  combat_vehicle(const struct game *g, int ent, int armour[4], int chassis[4]
 int  combat_weapons(const struct game *g, int ent, char names[][17], int ammo[], int max);
 /* a structure's parts: hit points left and at the start, of its part k (in the definition's group 0); -1 past the end */
 int  combat_part(const struct game *g, int ent, int k, int *hp, int *hp_max, int *cls);
+/* part k (its SDF record's index) of a structure has been destroyed (entity flag 0x200) */
+int  combat_part_destroyed(const struct game *g, int ent, int k);
 /* for the computer's drivers (ai_combat.c): a car's weapons in WEPN order - family and index (GDFC +0x10, +0x14),
  * projectile kind, ORDF +4 (the projectile type's +0x34: 0x458f10, the speed the aim test leads with), on a turret
  * (hardpoint type 3), and the gun's place and pointing in the world now (0x4551d0) */
 typedef struct { int family, index, kind, turret; float ord_speed, pos[3], fwd[3]; } combat_gun;
 int  combat_guns(const struct game *g, int ent, combat_gun *out, int max);
+/* wgroup.c: the car's weapon k - its hardpoint's mount (WEPN +0), HLOC +0x14 (a) and type (b: 3 for a turret gun),
+ * GDFC family, and the dot of the gun's forward axis with the car's; -1 past the last */
+int  combat_weapon_place(const struct game *g, int ent, int k, int *mount, int *a, int *b, int *family, float *dot);
 /* 0x455350(weapon, 1): pull the k-th weapon's trigger; the next combat_tick fires it */
 void combat_pull(struct game *g, int ent, int k);
 /* 0x413570's object test: does a structure part (as the shots see them) lie on the line p0 -> p1? ignore: an
@@ -91,4 +101,6 @@ void combat_shooter(const struct game *g, int ent, long *fired, long *hits, long
  * what is left) */
 double combat_health(const struct game *g, int ent);
 int  combat_vehicle_armour(struct game *g, int ent, int side, dmg_info *D);
+/* 0x42d010 for debris.c: the lesser of side's armour and chassis shares */
+double combat_side_share(const struct game *g, int ent, int side);
 #endif

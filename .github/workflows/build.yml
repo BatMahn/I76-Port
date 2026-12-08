@@ -71,6 +71,7 @@ jobs:
 
       - name: Start the game (off-screen, no game data - it must report the missing folder)
         run: |
+          # the RUNPATH is $ORIGIN (the library goes beside the program in the packages); here it is still in $SDL3_DIR
           out=$(LD_LIBRARY_PATH=$SDL3_DIR/lib SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME=/tmp build/i76 2>&1 || true)
           echo "$out"
           echo "$out" | grep -q "game folder was not found"

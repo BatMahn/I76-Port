@@ -635,7 +635,10 @@ static void settle(dyn_car *c)
                 c->right[i] = -c->right[i];
             }
         } else {
-            c->angvel[0] = c->angvel[1] = c->angvel[2] = 0;   /* the original destroys the car here (0x42b790) */
+            /* 0x46ffb3: 0x42b790 destroys the car (game.c does it: c->wrecked), and it stops turning. (An entity with
+             * flag 0x20 only stops: no retail vehicle seen has it) */
+            c->wrecked = 1;
+            c->angvel[0] = c->angvel[1] = c->angvel[2] = 0;
         }
     }
     c->flags &= ~(uint32_t)DYN_LANDED;
@@ -926,6 +929,13 @@ static void collide(dyn_car *c, const dyn_world *w, float dt)
 }
 
 /* ---- what the computer's drivers ask of the car ---- */
+
+void dyn_predict(dyn_car *c, const dyn_world *w, float dt)
+{
+    uint32_t flags;
+    float speed, acc[3];
+    core(c, w, dt, &flags, &speed, acc);
+}
 
 float dyn_friction(const dyn_car *c, const dyn_world *w) { return friction(c, w); }
 float dyn_grip_sum(const dyn_car *c) { return sum_grip(c); }

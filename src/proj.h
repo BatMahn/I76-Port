@@ -38,13 +38,14 @@
  *           muzzle, by its distance from the muzzle, enters) and burns what it meets for max(1, ftol(GDF damage x
  *           frame time)) of damage type 4 (0x45db40); once something is met the points after it bunch up (1/8 step)
  *           and each puts the ORDF's car effect (xflht1.xdf: no damage) there.
- * NOT rebuilt: the dropped objects' bouncing (0x45f390), turrets (0x455560), the radar's target selection (the
- * harness sets it), the flame's picture (the triangles of 0x46d3d0's second half).
+ *           The stream's picture (0x46d3d0's second half) is flame.c's (flame.h).
+ * NOT rebuilt: the dropped objects' bouncing (0x45f390).
  */
 #ifndef I76_PROJ_H
 #define I76_PROJ_H
 #include "combat.h"
 #include "defs.h"
+#include "swr.h"
 
 typedef struct proj_sys proj_sys;
 
@@ -60,8 +61,22 @@ void proj_fire(struct game *g, int ent, const float gm[12], const gdf_def *d, in
 void proj_muzzle(struct game *g, int ent, const float gm[12], const gdf_def *d, float t, float m[9], float pos[3]);
 /* 0x458340: the gap between drops of kinds 12 and 17 at the car's speed (gap: 1 / rate) */
 float proj_drop_gap(struct game *g, int ent, float gap);
-/* the radar's target of a car (0x421ba0), which kind 8 flies at: the port has no radar selection, the harness sets it */
+/* 0x42d3b0(vehicle, flags, t): the vehicle record's +0x450 timer = t and +0x454 |= flags | 0x80000000 (special.c's
+ * nitro) - 0x42b830 (proj_begin) clears them when it runs out */
+void  proj_car_timer(struct game *g, int ent, unsigned flags, float t);
+/* the radar's target of a car (0x421ba0), which kind 8 flies at: radar.c sets the player's (the radar keys), the
+ * harnesses any car's */
 void proj_set_radar_target(struct game *g, int ent, int target);
+/* turret.c: that target, -1 none */
+int  proj_radar_target(const struct game *g, int ent);
+
+/* 0x4540d0 (with 0x46a3e0's damage) for an effect started elsewhere (fx.c): the .XDF file, the attacker (-1 none) */
+void proj_explode(struct game *g, const char *xdf, int attacker, const float at[3]);
+/* 0x4609d0 -> 0x45c950 for combat.c's bullets: the type's effect for class cls (-1 the ground) two units back from
+ * where the step from `from` hit, at `at` */
+void proj_bullet_hit(struct game *g, const gdf_def *d, int attacker, const float from[3], const float at[3], int cls);
+/* fx.c's overlay: the flame streams' pictures as last laid (flame.c: 0x46d3d0's second half) */
+void proj_flame_draw(struct game *g, swr_target *t, const swr_camera *c);
 
 /* the harness */
 typedef struct {
@@ -73,6 +88,10 @@ typedef struct {
 void proj_get_stats(const struct game *g, proj_stats *out);
 /* every projectile's start, end and hits on stdout */
 void proj_trace(struct game *g, int on);
+/* dash.c's PRESET_VIEW_5 (0x406d40): the player's last shot of kinds 2 - 5, 7, 8 while it flies (0x45c910), as a
+ * handle, -1 none; and a shot's frame by handle (rows right, up, fwd, then the position), -1 once it is gone */
+int proj_camera_shot(const struct game *g);
+int proj_shot_frame(const struct game *g, int shot, float m[12]);
 /* a live projectile k (0 .. ): its kind, position and distance flown; -1 past the end */
 int proj_get(const struct game *g, int k, int *kind, float pos[3], float *travelled, float *age);
 

@@ -14,7 +14,8 @@ swr_target *swr_new(int w, int h)
     t->rgb = malloc((size_t)w * (size_t)h * 3);
     t->depth = malloc((size_t)w * (size_t)h * sizeof(float));
     t->index = calloc((size_t)w * (size_t)h, 1);
-    if (!t->rgb || !t->depth || !t->index) { swr_free(t); return NULL; }
+    t->layer = calloc((size_t)w * (size_t)h, 1);
+    if (!t->rgb || !t->depth || !t->index || !t->layer) { swr_free(t); return NULL; }
     return t;
 }
 
@@ -24,6 +25,7 @@ void swr_free(swr_target *t)
     free(t->rgb);
     free(t->depth);
     free(t->index);
+    free(t->layer);
     free(t);
 }
 
@@ -37,6 +39,7 @@ void swr_clear(swr_target *t, const uint8_t top[3], const uint8_t bottom[3])
             memcpy(t->rgb + ((size_t)y * (size_t)t->w + (size_t)x) * 3, c, 3);
             t->depth[(size_t)y * (size_t)t->w + (size_t)x] = 0;
             t->index[(size_t)y * (size_t)t->w + (size_t)x] = 0;
+            t->layer[(size_t)y * (size_t)t->w + (size_t)x] = 0;
         }
     }
 }
@@ -50,8 +53,8 @@ void swr_look(swr_camera *c, const float pos[3], float yaw, float pitch)
     c->up[0] = -sy * sp; c->up[1] = cp; c->up[2] = -cy * sp;
 }
 
-static float g_bias = 1.0f;
-void swr_decal(int on) { g_bias = on ? 1.03f : 1.0f; }
+static int g_painter;
+void swr_painter(int on) { g_painter = on; }
 
 typedef struct { float x, y, iz, uz, vz; } sv;   /* screen x, y; 1/z; u/z; v/z */
 
@@ -83,7 +86,7 @@ static void tri(swr_target *t, const sv *a, const sv *b, const sv *c, const tex_
             if (w0 < 0 || w1 < 0 || w2 < 0) continue;
             float iz = w0 * a->iz + w1 * b->iz + w2 * c->iz;
             size_t at = (size_t)y * (size_t)t->w + (size_t)x;
-            if (iz * g_bias <= t->depth[at]) continue;
+            if (iz <= t->depth[at]) continue;
             uint8_t *o = t->rgb + at * 3;
             if (tex) {
                 float u = (w0 * a->uz + w1 * b->uz + w2 * c->uz) / iz, v = (w0 * a->vz + w1 * b->vz + w2 * c->vz) / iz;
@@ -198,7 +201,17 @@ static void tri_paint(swr_target *t, const sv *a, const sv *b, const sv *c, floa
             if (w0 < 0 || w1 < 0 || w2 < 0) continue;
             float iz = w0 * a->iz + w1 * b->iz + w2 * c->iz;
             size_t at = (size_t)y * (size_t)t->w + (size_t)x;
-            if (p->background ? t->depth[at] != 0 : iz * g_bias <= t->depth[at]) continue;
+            if (p->dark) {   /* 0x442a70: 0x5c0350[the pixel], each pixel once a frame */
+                if (p->once[at]) continue;
+                p->once[at] = 1;
+                int d = p->dark[t->index[at]];
+                memcpy(t->rgb + at * 3, p->pal + d * 3, 3);
+                t->index[at] = (uint8_t)d;
+                continue;
+            }
+            if (p->background ? t->depth[at] != 0
+                              : !p->over && !(g_painter && (t->layer[at] == 1 || (p->tag && t->layer[at] == p->tag))) && iz <= t->depth[at])
+                continue;
             int idx = p->colour;
             if (tex) {
                 float u = (w0 * a->uz + w1 * b->uz + w2 * c->uz) / iz, v = (w0 * a->vz + w1 * b->vz + w2 * c->vz) / iz;
@@ -221,9 +234,17 @@ static void tri_paint(swr_target *t, const sv *a, const sv *b, const sv *c, floa
                 if (p->gouraud) idx = p->lum[((size_t)swr_lum_row(w0 * ia + w1 * ib + w2 * ic) << 8) | (size_t)idx];
                 else idx = row[idx];
             }
+            if (p->blend) {
+                int under = t->index[at];
+                idx = p->blend == 1 ? p->tbl[(size_t)idx << 8 | (size_t)under] : p->tbl[(size_t)under << 8 | (size_t)idx];
+                if (idx == under) continue;   /* the picture's index unchanged (texel 255, row 255): leave its colour */
+            }
             memcpy(t->rgb + at * 3, p->pal + idx * 3, 3);
             t->index[at] = (uint8_t)idx;
-            if (!p->background) t->depth[at] = iz;
+            if (!p->background && !p->blend && !p->over) {
+                t->depth[at] = iz;
+                if (g_painter) t->layer[at] = p->ground ? 1 : p->tag ? (uint8_t)p->tag : 2;
+            }
         }
     }
 }
@@ -254,6 +275,24 @@ void swr_sprite(swr_target *t, float x0, float y0, float x1, float y1, const tex
             size_t at = (size_t)y * (size_t)t->w + (size_t)x;
             if (t->depth[at] != 0) continue;
             int idx = lum[(size_t)((base - t->index[at]) & 255) << 8 | (size_t)texel];
+            memcpy(t->rgb + at * 3, pal + idx * 3, 3);
+            t->index[at] = (uint8_t)idx;
+        }
+}
+
+void swr_sprite_tbl(swr_target *t, float x0, float y0, float x1, float y1, float iz, const tex_image *tex, const uint8_t *pal,
+                    const uint8_t *tbl)
+{
+    if (!tex || !tex->w || !tex->h || x1 <= x0 || y1 <= y0) return;
+    int ix0 = (int)ceilf(x0 - 0.5f), ix1 = (int)floorf(x1 - 0.5f), iy0 = (int)ceilf(y0 - 0.5f), iy1 = (int)floorf(y1 - 0.5f);
+    for (int y = iy0 < 0 ? 0 : iy0; y <= iy1 && y < t->h; y++)
+        for (int x = ix0 < 0 ? 0 : ix0; x <= ix1 && x < t->w; x++) {
+            size_t at = (size_t)y * (size_t)t->w + (size_t)x;
+            if (!g_painter && t->depth[at] > iz) continue;
+            int tx = (int)(((float)x + 0.5f - x0) / (x1 - x0) * (float)tex->w), ty = (int)((y1 - ((float)y + 0.5f)) / (y1 - y0) * (float)tex->h);
+            tx = tx < 0 ? 0 : tx >= tex->w ? tex->w - 1 : tx;
+            ty = ty < 0 ? 0 : ty >= tex->h ? tex->h - 1 : ty;
+            int idx = tbl[(size_t)tex->pix[(size_t)ty * (size_t)tex->w + (size_t)tx] << 8 | t->index[at]];
             memcpy(t->rgb + at * 3, pal + idx * 3, 3);
             t->index[at] = (uint8_t)idx;
         }

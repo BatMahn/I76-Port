@@ -36,6 +36,8 @@ typedef struct wreck_sys wreck_sys;
 
 wreck_sys *wreck_new(struct game *g);
 void wreck_free(wreck_sys *w);
+/* melee.c: the entity's slot holds a new car - its components as made */
+void wreck_vehicle_reset(struct game *g, int ent);
 /* once a frame, after the cars have moved: falls, surface wear, flying pieces */
 void wreck_tick(struct game *g, float dt);
 

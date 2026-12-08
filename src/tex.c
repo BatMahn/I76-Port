@@ -109,6 +109,13 @@ tex_image *tex_load(i76fs *fs, const char *name)
     bwd2_name(low, (const uint8_t *)name, sizeof low - 1);
     size_t l = strlen(low);
     if (l == 0 || !strcmp(low, "null")) return NULL;
+    if (l > 4 && !strcmp(low + l - 4, ".map")) {
+        /* I76.EXE 0x47dfc0: a ".map" name loads the ".vqm" of the same stem when there is one (0x492600), else the
+         * .map (0x5e2ff0, set only to 0 at 0x452a26, would swap the order) - the VTFs' .MAP names are PAK .VQMs */
+        snprintf(n2, sizeof n2, "%.*s.vqm", (int)(l - 4), low);
+        tex_image *t = load_file(fs, n2, 0);
+        if (t) return t;
+    }
     if (l > 4 && low[l - 4] == '.') return load_file(fs, low, 0);
     static const char *const ext[] = { ".tmt", ".vqm", ".map" };
     for (int i = 0; i < 3; i++) {

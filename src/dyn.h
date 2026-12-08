@@ -81,6 +81,8 @@ typedef struct {
     struct { int valid, other; float other_mass, other_vel[3], time, r[3], vel[3], n[3]; } contact;
     float  box_lo[3], box_hi[3];   /* 0x47a810: the body's box, from COLP */
     int    hit;               /* the port: set when a hard hit should be heard ("vtcoll.wav"); the game clears it */
+    int    wrecked;           /* the port: set when 0x46fe20 hands the car to 0x42b790 (at rest on its roof, no assist);
+                               * the game destroys it (game.c) and clears this */
     float  mass, inv_mass;    /* +0xa4, +0xa8 */
     float  speed, inv_speed;  /* +0xac, +0xb0 */
     float  yaw_gain;          /* +0xb4: 2.65618 / wheelbase */
@@ -140,4 +142,7 @@ float dyn_friction(const dyn_car *c, const dyn_world *w);
 float dyn_grip_sum(const dyn_car *c);
 float dyn_max_throttle(dyn_car *c, const dyn_world *w, float dir);
 float dyn_max_steer(const dyn_car *c, const dyn_world *w);
+/* 0x473590: the core (0x473600) alone, one step of dt with the car's own controls, for the drivers' look ahead
+ * (ai.c, 0x416a80): moves the car it is handed and does nothing else - call it on a copy */
+void dyn_predict(dyn_car *c, const dyn_world *w, float dt);
 #endif

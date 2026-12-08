@@ -19,6 +19,9 @@
  *             kind 0x3000) gives each of its faces whose world normal's y is over 0.4; for a class 12 object
  *             (bridges) only its parts of class 13 (the decks) count. Each face goes on the front of the list.
  *   0x477240 / 0x4775c0  an object's removal takes it off the list (not rebuilt: the port removes no structure).
+ *   0x46b280  after a part's state changes (0x430900, 0x4289f0, 0x432ed0, 0x4346b0): 0x4775c0 frees the object's
+ *             surface list and 0x4774e0 builds it again from the new models (ground_rebuild); the object stays on
+ *             the list at 0x5773bc.
  */
 #ifndef I76_GROUND_H
 #define I76_GROUND_H
@@ -31,6 +34,9 @@ ground *ground_new(struct game *g);
 void ground_free(ground *gr);
 /* 0x477290. gr may be NULL (terrain only) */
 void ground_at(const ground *gr, const struct game *g, float x, float y, float z, float *height, float normal[3]);
+/* 0x46b280's 0x4775c0 / 0x4774e0: a structure on the list whose parts changed (destroyed: wreck.c) gets its surfaces
+ * from its parts' present models - T16's water tower falls into a ramp */
+void ground_rebuild(ground *gr, struct game *g, int ent);
 /* how many structures and faces are on the list (for tests) */
 int ground_count(const ground *gr, int *faces);
 #endif

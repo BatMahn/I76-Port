@@ -45,4 +45,11 @@ int  snd_voice_playing(const snd *s, int h);       /* 0 once paused or, unlooped
 void snd_voice_free(snd *s, int h);
 /* the mean square of what the voice has put into the mix since the last reset (16-bit units, left-right mean) */
 double snd_voice_level(snd *s, int h, int reset);
+
+/* the music (music.h), mixed in with the rest; snd_free closes it. snd_music_tried: snd_set_music has been called
+ * (with NULL too: there is no music folder) */
+struct music;
+void snd_set_music(snd *s, struct music *m);
+struct music *snd_music(snd *s);
+int  snd_music_tried(const snd *s);
 #endif
