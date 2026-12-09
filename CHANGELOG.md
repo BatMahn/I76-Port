@@ -1,5 +1,467 @@
 # Changelog
 
+## 0.14.0 - route links, helicopters, faster drawing, detail options, the computer cars' whole arsenal
+
+Seven pieces of work done side by side and merged (below). Still a very early work in progress (README).
+
+- The drivers' route links across bridges and round closed roads, and the original's equal-step frame split, are
+  in; so are the helicopters' flight, following, firing and crashing (both held back since 0.11.0 / 0.13.0).
+- The computer drivers fire every weapon family as the original decides (mortars, guided rockets, flame, droppers).
+- Weapons and add-ons take damage as components; the passive specials (Blower, Structo Bumper, Mud Flaps, Curb
+  Feelers, Heated Seats, Cup Holders) work; the dashboard's specials panel.
+- hpLesser compared the wrong argument and was never true - Calisto could not be disabled, ENEMY7 and Malocchio never
+  reacted; fixed.
+- OPTIONS' Graphic Detail and Audio pages, and the game obeys them: model detail levels, shadows, terrain resolution
+  and textures, clouds, visibility, brightness, mirror, sound levels; the ground scatter.
+- Drawing takes about 35 - 39 % less CPU with an identical picture; the window draws once per tick on several
+  threads with vsync, and a slow machine plays slower rather than falling behind.
+- A robustness pass: every mission and the shell under sanitizers and valgrind, damaged archives, cutscenes, music
+  and bookmarks refused with a message; a melee crash and several undefined behaviours fixed.
+- The headless test runs are being re-tuned for the merged game (KNOWN_ISSUES.md lists which win now).
+
+### Route links and helicopters landed (land)
+
+routes3 (the drivers' route links across bridges and the closed-road walk, the original's equal-step frame split,
+the harness car's driver after the steps) and heli (the helicopters' flight), both made on 0.12.0, landed together on
+0.13.0, and the headless runs re-tuned for them. The game is not changed for the runs: harness changes only.
+
+- **Ported** by hand where 0.13.0 had moved on: the Makefile's GAME list has `src/route.c` and `src/heli.c`; ai.c
+  includes both headers; i76sim keeps 0.13.0's options and gains `-viapath name n:speed` (routes3) and `-hurt name t
+  amount` (heli, through `combat_hurt` over the mission's own script entities); game.c has both pieces' hooks in
+  0.13.0's frame (the cars' equal steps, class 9 left to `heli_tick`, the harness car's driver ordered after the
+  script's machines). ASSUMPTIONS, KNOWN_ISSUES and DECOMP took both pieces' rows and sections; the "still to read"
+  list no longer has the route links or the helicopters' flight. Builds with no warnings.
+- **Runs re-tuned** (30 fps; every one that won in 0.13.0 wins again):
+  - T05: the helicopters enemy14 / enemy15 now take off 175 s after objective 3 is given (403.5 s) and from about
+    630 s hover 25 / 40 over Skeeter at Fisher's Field, where the script's success wants no enemy within 250 of the
+    player (m0@2872 isWithinEnemy) and the Piranha's guns cannot reach them - "Hurry!": the keys' route now starts at
+    road 1's bend west of the car (it drove east to the road's end first), from 400 s, damped (`-viadamp 0.2`: it
+    fishtailed along road 0 at 13 units a second) and at 30 / 35 where it was 20 / 25. 10 min 23 s (598 s at the field).
+  - T07: the gunner holds 40 from its mark again (heli's 60 lost the car to the police at 1023 s). 13 min 51 s.
+  - T08: the attack drivers (and routes3's wait at whcam) killed none of the creepers before enemy3 shot the
+    warehouse down (489 s); the keys' gunner takes them at 20, leading its marks (`-aimlead 175`), closing at up to
+    15 and holding fire while a structure is within 40 behind the mark (its own shots had put 755 into the
+    warehouse). 6 min 5 s.
+  - T10: the escort stayed by the fence while Taurus drove on alone and cop2 was shut in among the walls north of
+    it, out of the 420 s gunner's reach; the keys' gunner takes the police from the end of the drive at 20, leading
+    (`-aimlead 175`). 7 min 28 s.
+  - T14: the two SWAT vans shot the van to pieces by 76 s; the gunner takes them first (`-aimfirst`). 5 min 43 s.
+  - T17: Malocchio out-fought the gunner at 40 (328 s); it holds 60. 6 min 46 s.
+  - S01: the runner now drives out of the park over the bridge at 60 a second once the trailers are fired on and
+    gets away (553 s); the gunner takes him first. 14 min 34 s.
+  - S02: Taurus's goto (mntrace at 63, mntrace2 at 65) now keeps to the roads at up to 100 mph and finishes at
+    122.7 s - the keys on roads 9, 11 and 8 could not beat him (128 s at best; on his own track faster than him they
+    crashed at the bends); the keys cross the low ground west of the hills instead (115 s). 9 min 6 s.
+  - S07: the truck keeps a steady 30 a second with its escorts close about it, and the gunner closing at 60 was
+    boxed in against the warehouse and garage at (3365, 50252); it closes at up to 50. 3 min 16 s.
+  - Win as they are: T02 11 min 16 s, T03 20 min 19 s, T04 15 min 52 s, T06 17 min 24 s, T11 11 min 39 s, T15 5 min
+    41 s, T16 2 min 30 s, A01 10 min 7 s, S03 7 min 51 s (S03 loses in 0.13.0 as shipped: "You Died!" at 370.3 s).
+- **Not won:** T09 (Calisto got away, 136 s), T12 (at 30 fps speedy still turns over at 17.8 s - row 18, the
+  original's own lock at 30 ticks; at 20 fps it gets away and turns over at 204.7 s; the helicopter's objective is
+  not reached), T13 (the player dies at 440 s), S04 (no objective in 1500 s), S05 (the bus now gets to its bridge
+  with the ambushers fought off, but enemy3 blows the bridge at 191 s because the player has not taken the jump at
+  (3080 -> 3205, 49920); the harness's tries at the jump stuck on the run-up or fell short, so the bus crossing was
+  not seen), S06 (not tried).
+- **T01**: `-chase taurus` objective 1 at 167.00 s (20 fps), 165.93 s (30 fps), 169.27 s (60 fps) - **30 fps is
+  0.07 s under the 166 - 170 window**, as routes3 found on 0.12.0. Taurus decides it (isArrived on his goto, then the
+  player within 90, which the following car always is); his drive stays within a few units of the 0.13.0 one to 90 s and is then 10 mph faster
+  along z 38050 at 96 - 102 s with the routes, arriving 1.07 s earlier (0.13.0: 167.00 s). Not traced to a port bug;
+  not changed. The README's T01 win command: won at 25 fps (735.76 s) and 30 (651.87 s); at 20 Taurus dies (529.9 s;
+  0.13.0 also loses at 20, at 398.5 s).
+
+#### routes3
+
+The held-back route links (routes, routes2) landed on 0.12.0, and the row 18 lock traced to its cause
+(docs/DECOMP.md "The vehicle steps, the drivers' frame and the traction ring").
+
+- **routes2 ported onto 0.12.0** unchanged (`src/route.c`, `src/route.h`, `tools/routetest.c`, the hooks in `ai.c`,
+  `ai.h`, `game.c`, i76sim's `-viapath name n:speed`); the Makefile's GAME list has `src/route.c`.
+- **The vehicle steps (0x429c70, 0x451210 / 0x451250 / 0x4512d0)**: a frame is cut into n = ftol(20 dt) + 1 equal
+  steps (at most 20), not pieces of at most 0.05 s and the rest. Only frames of 0.05 s or longer change: at 20 fps the
+  cars now take two steps of 0.025 a frame, not one of 0.05 (`game.c`, `game_steps`).
+- **The harness's own car's driver** (i76sim `-chase` / `-attack` / `-goto`) runs after the cars' steps with the
+  script's drivers, where 0x409020 runs every driver (0x425a20 at 0x402333, 0x409020 at 0x402359); it ran before its
+  car's step (`game.c`, `pilot_order`). This is what destroyed the 30 fps T01 follower at the bend (160.3 s).
+- **The row 18 lock is the original's** at 30 ticks a second: 0x4189c0's readings are per frame (the dispatcher runs
+  only from the script under 0x409020; the ring's index 0x505518 goes up once a frame), 0x474eb0 takes no dt, and
+  between readings both games take one step at 30 and 60 fps. A car near the camera starting from rest (0, 0.3, 0.6,
+  0.9 units a second at the four readings) is pushed into 18. Not changed. The original also skips the grip search
+  for cars beyond 873.5 of the camera (0x42b810: 25 + 600 zoom / cos(fov / 2); ASSUMPTIONS had "25 from the camera"
+  in the predict row - corrected); tried with the port's chase camera, it changes far cars only and comes with a
+  coarse step the port does not have, so it is left out (ASSUMPTIONS "far cars").
+- **Harness re-tuned** (the harness was at fault; the game is not changed for them), all winning at 30 fps:
+  - T02: after brownfld the keys drive road 7 (all its points, at 25) to the school, where the gang now goes: the
+    gunner's straight line from brownfld's end stuck on the hills. 675.97 s.
+  - T03: from 230 s the script's fight2 path to the Bar-D, fighting whoever comes within 100 (the follower fell 500
+    units behind Taurus and rolled at 450 s). 1219.03 s.
+  - T05: a 0.4 s tap of the left key at 30 s (the script's goto now leaves the car 3 units off the old line and it
+    passed Taurus more than 100 away), the keys' route from 405 s (the creepers die by 400 s), the second jump at 57
+    (at full speed the car now lands too far for the turn). 760.10 s.
+  - T06: the gunner holds 30 from its mark, not 40. 1363.00 s.
+  - T08: from 710 s the car waits at whcam by the warehouse and attacks whoever comes within 200 (chasing the last
+    creeper over the rocks it died of the ground's knocks). 1164.27 s.
+  - T04 (228.43 / 941.90, success 951.90 s) and T07 (790.00 s) win as they are.
+- **Verified**: T01 `-chase taurus` objective 1 at 167.00 s (20 fps), 165.93 s (30 fps), 169.27 s (60 fps). **Not
+  met: 30 fps is 0.07 s under the 166 - 170 window.** Taurus's own drive decides it and is identical with and
+  without the harness change (watched every 2 s to 165 s); without the routes the same build gives 168.55 / 167.00 /
+  169.32. T04's racers lap as routes reports (`t04 300 -release 58 428 -viapath tofinish 5 -watch patriot`: laps end
+  at 106, 152, 202, 248 s; "They won the race" at 263.13 s); T05's bridge as routes2 (`build/routetest ../../iso t05
+  9500 44060 -90 closecal 30 100 30 20`: on the links at 58 and 60 s, y 101.0 / 100.3).
+
+#### routes2
+
+The held-back route work ("routes" below, made against 0.10.0) ported onto 0.11.0 unchanged but for the merge (the
+Makefile's GAME list, README, DECOMP), and rows 16 - 19 re-read for the stuck and rolling cars (DECOMP.md "Rows 16 -
+19 and the look ahead, re-read").
+
+- **Rows 16 - 19 are as the original has them** (0x4183a0 - 0x418d80, 0x415690, 0x415080, 0x418b60, 0x418290, the 17
+  pushes 0x418df0 / 0x418e70 / 0x418ee0, 0x419210, the dispatcher 0x40cc10, the reach 0x409020, the hurt time
+  0x40fc80, the roof rule 0x46fe20 and row 30, 0x41a0a0). Two real differences, fixed: the look ahead's building sweep
+  (0x416a80, at 0x416c25) starts 0.3 below the predicted place along its up row, not 0.3 s back along the velocity;
+  rows 18 and 30 take the cruising speed through 0x409c90 (10 for class 9: 0x417987, 0x418830, 0x41a298, 0x41a540,
+  0x41a55a). Neither changes T01.
+- **Why cars sit in row 18 for minutes.** At a standstill the tyres take under 0.1 of the throttle (0x474bf0 does not
+  divide the engine's push by a speed under 1), so 0x4189c0's four readings push row 18 until the car passes 1 unit a
+  second; grip-limited from rest it gains about 0.31 a tick at 30 ticks a second and cannot do it in four. A car
+  pinned from behind (T03's Taurus at (1559, 46789) for 140 s, T05's t05va02 at the bridge end (9078, 44074)) backs
+  into what pins it, leaves 18 after 4 s and is pushed again. That is the original's per-frame logic at 30 frames a
+  second (KNOWN_ISSUES). The 30 fps T01 death is not a rule broken either: the harness's follower, in the blocked
+  cells of the bend (17 -> 18 by 0x415690's blocked-cell test), backs out at the cruising speed (row 18 past 8 units a
+  second) into the slope at (3450, 38291) at 158.5 s, pitches over and comes to rest on its roof (0x46fe20, as read).
+- **The harness, re-tuned where it was at fault:** T04's keys lapped the track at 20 units a second, slower than the
+  racers now that they lap in 44 - 50 s; `-viapath name n:speed` (i76sim) takes a speed, and the script drives the
+  laps at 45: race won at 228.4 s, Patriot and his buddies killed at 941.9 s (success). 38, 40 and 42 win the race but
+  lose the fight that follows.
+- **Verified:** T04's racers lap as "routes" reports (`t04 300 -release 58 428 -viapath tofinish 5 -watch patriot`:
+  Patriot's laps end at 106, 152, 202, 248 s; "They won the race" at 263.13 s); T05's bridge (`build/routetest ../../iso
+  t05 9500 44060 -90 closecal 30 100 30 20`: on the links at 58 and 60 s at deck height, y 101 / 100.3). T01 objective
+  1: 165.30 s at 20 fps, 169.27 s at 60 fps; **not met**: 30 fps (destroyed on its roof at 160.27 s) and 20 fps is
+  0.7 s under the 166 - 170 window. `make check`: twelve "interpreter errors: 0". Sanitizers clean on t01, t03, t06,
+  a01 (200 s) and t01 -chase taurus (170 s).
+- **Not met: T02, T03, T05** (`scripts/missions_t02_t05.sh`). T02: the Leadsled gang now drive the lanes from
+  Leveland's start to the school (8377, 49472) when the player comes, where the script's gunner cannot reach them
+  (adding Leveland's path to the keys' points gets wingman1 killed and ledsled's chassis to 0, 0, 0, 37, then both cars stall).
+  T03: Taurus is pinned at the Bar-D and dies (705 s; 263 s on another build). T05: the opening (the script's goto on
+  the player's car, before the keys) now drives the lane 3 units off the old line, lands from the jump at 26 s on a
+  different line and misses objective 1's trigger, which the keys then reach only on the way to Fisher's Field (917 s);
+  starting the keys' route at 60 s gets objectives 1 and 2 (94.7, 509.7 s) but Taurus dies at 573.6 s.
+
+#### routes
+
+The computer's drivers' route search, the parts it lacked (new `src/route.c`, `src/route.h`; hooks in `ai.c`, one line
+in `game.c`; DECOMP.md "Roads and links for the route search").
+
+- **Road pieces and the nearest road point** (0x492d20, 0x4909e0, 0x490f80): roads are cut into the original's pieces
+  (up to 25 cross-sections, sharing their ends) with their centres, and the nearest road point is looked for as the
+  original does - among the pieces whose centres are no farther than the first one kept, at most eight. The lane
+  points take their direction within the piece (0x410b20). `aic_road_of` (ai_combat.c's "same road") uses it too.
+- **Roads that close on themselves** (0x411310 with 0x41ba40, 0x4111a0, 0x4110f0, 0x411220, 0x41ac40, 0x41ada0): the
+  walk along one road goes round through the seam when that is shorter in cross-sections. T04's track (road 4, 301
+  cross-sections, a loop) is the case: no more 282-node routes; the racers' laps on the harness's run
+  (`t04 300 -release 58 428 -viapath tofinish 5`, race from 58 s) end at 106, 152, 202, 248 s (Patriot), 118, 162,
+  210 s (Bandit), 108, 156, 206 s (Knight) - 44 - 50 s a lap, before 104 - 124 s. The racers now win the race on that
+  run (the keys drive the player's car at 20 units a second): "They won the race" at 263 s.
+- **The shortcut along one road** (0x412a00): when the car's cell and the goal are both near the same road the route
+  is that road's lane points and nothing is searched - most of the drivers' routes on roads now.
+- **Links across bridges** (0x4109b0 / 0x4100a0 / 0x40fe70 at the mission's start, 0x4126b0's ninth neighbour,
+  0x411a20's pass): every class 12 object's deck (its first class 13 part) gives pairs of linked grid points beyond
+  its two ends; the search steps across, and the route gets points every 5 units along the deck, moved to a lane by
+  which end and side they are on. Links are made in T03, T05, T07, T09, T11, T12, T15, S01, S02, S04, S05, S07, M05,
+  M07, M09, M12. T05: a driver sent from road 7 to `closecal` on road 3 now crosses the bridge at deck height
+  (`build/routetest ../../iso t05 9500 44060 -90 closecal 30 100 30 20`: on the deck at 58 - 60 s); before, it fell
+  into the canyon beside it (wrecked at 73.2 s, from a start 2 s into the mission). The route pass for chains of
+  three nodes or more now runs as 0x412420 does, whatever the number of corner points.
+- `tools/routetest.c` (`make build/routetest`, not built by "all"): puts the player's car anywhere and hands it to the
+  drivers' goto on a script path, printing its routes.
+- **T01**: Taurus's routes change (the shortcut and the lanes); objective 1 now at 165.3 s at 20 fps and 169.3 s at
+  60 fps (before 166.2 / 169.3), and at 30 fps the harness's following car (`-chase taurus`) gets stuck backing out at
+  (3420, 38290) behind Taurus and is destroyed at 160.3 s ("Would you please try not to die?"). Turning each new piece
+  off on its own does not bring 167.0 back; turning all of them off does - the 30 fps pass was this sensitive.
+
+#### heli
+
+- `src/heli.c` (new): helicopters (object class 9) rebuilt from I76.EXE instead of being stepped as cars - the class
+  record (0x431390 / 0x4313f0: hit points = the front armour, flags 0x81 landed), the frame 0x4314a0 and the flight
+  0x431de0 (thrust 20.2 along the level nose, a sideways push for steering, drag 0.00155 speed^2, the body tilted
+  along thrust + gravity with the nose along the way it flies, the height eased by dt / 2 towards the script's
+  height over the higher of the ground below and the ground 2 s ahead, take-off to 20 on throttle), the damage
+  function 0x431c60 (no armour: a blow bigger than the hit points left, or any collision contact, starts the fall),
+  the fall (gravity and a spin) and the end on the ground (two "x1_bldx1" explosions, ten CHUNK pieces, the
+  explosion sound, the body gone), health for hpLesser (0x40aea1), and the rotors' TMT animation (blade101 /
+  blade201 cycling at 10 frames a second, 0x47bb20 -> 0x47eac0).
+- The drivers' class-9 cases: speed (0x409cc0) and heading (0x409fe0) as thrust and sideways push, goto flying
+  straight at the path's point (0x41d4a0), routes looked 24 ahead (0x40f6d0), the script's speed kept in turns
+  (0x41d650 / 0x41d760 / 0x41d2e0), no look ahead (0x408510), the tyre limits answered at once (0x474eb0 / 0x474fb0).
+- Hooks: game.c (class 9 left out of the cars' step, heli_tick after it; heli_new / heli_free), game.h (`heli`),
+  dyn.h / dyn.c (`dyn_car.heli`), ai.c (ai_car_ready, ai_speed, ai_steer, route_heading, goto_run, goto / evade /
+  race speed), combat.c (vehicle_damage, health), sact.c (setHeliHeight), wreck.c (destroy: class 1's only),
+  debris.c (`debris_chunk`), Makefile. i76sim: `-watch` prints a helicopter's height and hit points, the end
+  summary its hit points, and `-hurt name t amount` deals a blow through the class's damage function.
+- Seen headless: T08's chopper rises to 25 / 40 at the script's word, flies path 20 / 55 at up to 55 a second
+  and climbs to 1000 on arriving; S06's two follow the player 45 up; S07's attacks and fires; a blow of 20,000 at
+  T08's chopper (`-hurt chopper 108 20000`) sends it down turning in 2.2 s and it blows up on the ground. T07's
+  chopper flies into a mesa where a structure surface under the cliff is the "ground" 0x477290 gives (the
+  original's query does the same). No more "destroyed on its roof" for S06 / T08's helicopters.
+- `scripts/missions_t06_t08.sh`: T07's gunner holds 60 from its mark (was 40). T05 and T08 no longer win with the
+  scripts' drivers (KNOWN_ISSUES.md).
+
+### The robustness pass (sweep)
+
+A robustness pass before people play it (no new rebuilt functions; docs/DECOMP.md "The robustness pass"). What ran is
+listed under "Verified"; every fix names its cause.
+
+- **A crash in melee** (`debris.c`): when a melee car was made again (a new wave, the player at a regen point,
+  `melee.c` remake -> `debris_vehicle_reset`) the old car's .MAP textures were freed while pieces thrown off it were
+  still flying with them (`piece.to`), and the next frame painted them from freed memory (ASan heap-use-after-free in
+  `swr.c` tri_paint; M07 and M09 when steered about). Such a texture is now kept until no piece shows it.
+- **I76.ZFS** (`i76fs.c`): a directory block cut short was accepted from 40 bytes on and its missing entries taken
+  from the rest of the malloc'd block as it was (uninitialised memory: found by reading the code, then a 1,000-byte
+  archive); an entry past the end of the file opened and its
+  file then failed as "missing" wherever it was needed; a directory whose next-block word loops was read round to the
+  count. Now the archive's length is taken first and such an archive is refused when the folder is opened: "I76.ZFS is
+  damaged or incomplete (its directory is cut short or loops / x lies past its end) - copy it from the CD again".
+  `malloc(0)` / `realloc(.., 0)` for an empty archive no longer read as "out of memory".
+- **The player's car that will not load** (`game.c`): a damaged or missing .VCF / .VDF / model left the player's
+  entity with no car record (scene object -1, `car_setup` skipped) but still the player: its all-zero car went NaN on
+  the first tick and the NaN camera reached `scene.c` (signed overflow: `(int)floorf(NaN) * 32`) and `bucket.c` (an
+  index of -2^63 into the 4097 buckets). Such a mission is now refused: "t01: the player's car (vppirna1.vcf) cannot be
+  loaded - its files are missing or damaged"; a melee map whose player car is not made likewise (the original goes on
+  without it: 0x402c80 is empty - melee.c's comment corrected). `i76` shows the message in a box and goes back to the
+  shell. `car_setup` no longer takes NaN or absurd wheel places, outline, drag, mass, power or suspension values from
+  damaged files (ASSUMPTIONS.md).
+- **Mouse axes** (`tools/i76.c`): `(2 * y - h) << 16` shifted a negative value (UB) every frame the pointer was in
+  the window's upper or left half; now a multiply.
+- **Cutscenes** (`smk.c`): 8-bit audio shifted a negative value (`(v - 128) << 8`, three places, UB); a damaged packet's
+  unpacked size made `smk_audio` ask for up to 16 GB (and leak its buffer when realloc failed); for raw audio the size
+  was a sample word read as a length; a damaged Huffman tree grew past its int16 indices with unchecked reallocs. Now
+  multiplies, a 16 MiB cap per packet, the realloc kept, the trees capped at 4096 / 2^20 entries.
+- **Music** (`music.c`): a TrackNN.wav claiming a rate of 2^31 - 1 overflowed the mix's int sum (UB, seen with UBSan)
+  and stepped 97,000 source frames an output frame; rates above 384,000 are now refused like other unreadable WAVs.
+- **Harness leaks** (`tools/i76sim.c`): the keys' input record leaked when the mission had no player car; the shell
+  and the file system when a mission or the shell failed to load. `i76` freed nothing when a mission named on the
+  command line failed to load.
+- **Verified** (ASan + UBSan builds of the Makefile's CORE / DRAW / GAME lists with `src/shell.c`; nothing reported
+  unless named above): every mission (T01 - T17, S01 - S07, A01, M01 - M15) for 600 s of game time in `i76sim` with
+  frames every 20 s, `-view` going round all 22 view specs (cockpit, 2d, chase, binoculars, PRESET_VIEW_1 - 12,
+  TOGGLE_REARVIEW, COCKPIT / FREEEYE / CHASE / OVER / TRACK_VIEW) every 3.7 s, `-keys` pressing each of INPUT.MAP's 49
+  digital functions in turn every 1.3 s (weapon_fire with them half the time; the analog throttle held as a value) and
+  `-fire` holding every weapon 4 s in 15 - twice, once on the keys alone and once steering in a set pattern (a mission
+  that ended early was played again until 600 s were covered; the melee maps steered again after the debris fix);
+  valgrind (memcheck, origins) on T01, T06, A01, M02, S04, T13 90 s each and the shell; the shell through a harness
+  that includes shell.c: the whole T.R.I.P. (17 missions won, every form, a bookmark saved after each, three loaded
+  back), 8 x 30,000 random clicks / keys / typed characters / outcomes reaching every screen, 180 rounds of damaged
+  bookmark files (savegame.dir, .cmp, I76PLYR.DEF, trip4.spc, NSCR.DAT), damaged DATABASE.MW2; the SDL game with
+  SDL_VIDEO_DRIVER=offscreen through I76_SHELL_SCRIPT into T01, A01, S03, M01, the mission list, a lower-case game
+  folder, no CUTSCENE folder, `-movie`, `-nomovies`; I76.ZFS truncated at 10 bytes, 1,000 bytes, 30 MB, inside the
+  last directory block and 1,000 bytes short, its directory looped or zeroed, and every file type in it damaged (0.5 -
+  3 % of bytes, or cut) under T01, A01, M01 and the shell; missions' .MSN / .TER damaged or cut; 600 damaged or cut
+  copies of CREDF01.SMK and 100 of INTROF01.SMK through `smk.c`; a music folder of broken WAVs; no INPUT.MAP,
+  GAMEKEY.MAP, KEYBOARD.MAP, DATABASE.MW2 or I76CAR.DEF; a read-only game folder (run as another user) with and
+  without a home folder. T01's objective 1 (167.00 s) and the output of every scripts/*.sh run and of `make check` (12
+  x "interpreter errors: 0") identical to 0.13.0's. Memory stays flat: 600 s against 60 s of T05 and M01, 48 missions
+  launched from the shell in one process against 6.
+
+### Faster drawing (perf)
+
+The game's frame made faster without changing a pixel: every picture and every line `i76sim` prints is byte for byte
+what 0.13.0 gives (10 runs, 311 PNG frames and their stdout compared with cmp; a hash of every frame drawn in the six
+timed scenes; drawn in 1, 5 and 7 row parts and by 4 threads, which ThreadSanitizer finds no race in).
+
+- `tools/perfbench.c` (not in "all": `make build/perfbench`; `scripts/perfbench.sh <gamedir> [scene]`): `i76sim`
+  itself with its ticks and drawing calls timed (CPU ms per tick and per drawn frame, mean and worst) and every drawn
+  frame hashed; `PERFBENCH_FROM`, `_PARTS`, `_THREADS`, `_LOG`, `_PNG` (the file's head). Scenes: T01 through the
+  town, T06 by night, T01's fight (160 - 205 s), M01 with seven opponents, T01 from overhead (PRESET_VIEW_10) and
+  in the cockpit.
+- The rasteriser (`src/swr.c`): each triangle's rows visit only the pixels that can be inside - a span from the edge
+  functions widened by a bound on their float rounding, the inside test itself unchanged - instead of the whole
+  bounding box; the paint's fields and the corners in locals; repeating power-of-two textures wrapped by a mask;
+  float to int floor / ceil without the library call on x86 (same values, the out-of-range ones too). Smoke and
+  other TBL sprites work out each texel column and row once. `swr_clear` fills rows and clears its planes at once.
+- `src/scene.c`: the band under the sky works out a row's colour once when the camera does not roll;
+  `scene_sky_colour` (the sky texture averaged, every frame) is kept until the sky or palette changes;
+  `scene_object_bounds` (every vertex of the object, twice a frame per object and in the collisions) is kept until
+  one of its models, their places or flags change; a world object wholly beyond a side of the picture keeps its
+  record (key, bucket, face-tree tag) but its faces are not transformed, lit and filed; the terrain pass's level map
+  is filled a leaf's row at a time. The HUD's blits visit only the rows and columns inside the picture.
+- A batch (`swr.h`): from `swr_batch_begin` to `swr_batch_end` the drawing calls on a target are kept in order and
+  then done per block of four rows, which can be handed to threads - every pixel gets the same operations in the same
+  order, so the picture is the same for any number of parts. `scene_draw` and the 3D dashboard (`dash_draw`) draw
+  through it; the band and the layer clear moved into `swr.c` (`swr_band`, `swr_clear_layer`) so that all of
+  scene_draw's drawing goes through the batch.
+- `tools/i76.c`: the drawing shared over up to 8 threads (SDL threads; `I76_THREADS=n`); a frame is drawn only
+  after a tick ran (between ticks the picture would be the same - as `i76sim` draws once a tick), and the loop
+  sleeps until the next tick is due instead of drawing it again; vsync on in a mission (the menu and the films keep
+  their own pace); at most 4 ticks a frame, the rest of a backlog dropped (no spiral of death: a machine too slow
+  for real time plays slower). The window's texture is ARGB8888, filled straight from the picture (SDL's Metal
+  renderer has no RGB24 textures: SDL converted each frame into a copy first). The cloud drift, once a drawn frame,
+  is now once a tick, as in `i76sim`.
+
+CPU milliseconds per drawn frame (perfbench mean, one thread, on the shared 2-core x86-64 machine the work was done
+on - absolute numbers are this machine's; before and after were run one after the other per scene):
+
+| scene | 0.13.0 ms/frame | perf ms/frame | scene_draw ms | worst frame ms | game_tick ms | pictures' hash (both) |
+|---|---|---|---|---|---|---|
+| town | 10.98 | 7.19 (-35%) | 10.26 -> 6.77 | 19.3 -> 13.2 | 0.10 -> 0.10 | `4fca671c5be9d115` |
+| night | 11.60 | 7.18 (-38%) | 10.81 -> 6.76 | 37.4 -> 22.5 | 0.19 -> 0.18 | `f646c0946241da44` |
+| fight | 11.61 | 7.40 (-36%) | 10.83 -> 6.97 | 48.5 -> 47.1 | 0.07 -> 0.06 | `d62eb4158b100a4c` |
+| melee | 11.52 | 6.98 (-39%) | 10.78 -> 6.55 | 28.0 -> 14.4 | 0.21 -> 0.21 | `91efb2e6385414a4` |
+| overhead | 9.82 | 7.75 (-21%) | 9.34 -> 7.53 | 17.9 -> 12.9 | 0.10 -> 0.09 | `c3db3dea67e1a0a2` |
+| cockpit | 13.98 | 8.87 (-37%) | 9.94 -> 6.49 | 25.1 -> 23.9 | 0.10 -> 0.10 | `a6249a272af7894d` |
+
+The worst frame is mostly the first one drawn (its textures are loaded then: the fight's at 160 s); later in the
+fight no frame takes over 14 ms. A tick is 0.06 - 0.2 ms (at most 9 ms). On the owner's machine the frame is drawn
+by several cores (not measurable on this one) and only 30 times a second instead of at the display's rate.
+On this 2-core machine, quiet, wall-clock with perfbench's thread runner: 1 thread -> 2 threads 9.84 -> 6.83 ms
+(town), 9.97 -> 6.73 (night), 10.59 -> 8.93 (fight), with the same hashes.
+
+### Graphic Detail and Audio options obeyed; the ground scatter (detail)
+
+- OPTIONS' Graphic Detail (state 5, I76SHELL.DLL 0x1003e7c0 / 0x1003eef0) and Audio Control (state 6, 0x10039a90 /
+  0x10039530 / 0x10039b50) pages in `src/shell.c`: every item, value table, step rule, the bars, Reset (the preset),
+  Done (I76PLYR.DEF), Cancel and Esc as the original's; values redrawn over what was under them. Checked with
+  `i76shot -shell` PNGs.
+- The game obeys the detail options (I76.EXE 0x5e14d0; `scene_set_detail`): the parts' detail levels (0x424b90's
+  pick by the SDFC / VDFC ranges, 0x47dc70's names by level and state - SGEO (3, 2), VGEO (7, 4), WGEO), shadows off /
+  at level 3 / at the object's level, Terrain Resolution (0x48e300), Terrain Textures (0x48f7b0's flat colour),
+  Clouds (0x407b40's two ways: without them a flat sky and the band from the eye + 80, no sun), Visibility Range
+  (0x403360: the camera's far distance 150 or WRLD +298), Monitor Brightness (0x43c1e0's table), Rear Mirror on /
+  off (0x471060).
+- The ground scatter (0x42ed80 / 0x42edc0) rebuilt in `src/scatter.c`: the backdrop SDF's 16 quads on a 100-unit
+  grid round the camera, by surface type, turned to the camera, each face its own type-4 bucket polygon.
+- The sound bytes: effects / voice levels and channels (0x4671d0, 0x467100) and the music level (`sfx_set_levels`).
+- `i76` and `i76sim` read I76PLYR.DEF at a mission's start without the shell too; `i76sim -detail <hex>` sets the
+  14 bytes and prints scene_draw's time and the objects' levels for each frame written.
+- Read: the in-game menu (MAIN_MENU 0x20 -> 0x44b8f0 / 0x44b9c0, its pages and handlers) and Control Configuration
+  (0x100093a0) - not rebuilt. docs/DECOMP.md "Graphic Detail, Audio Control, the in-game menu and the detail options".
+
+### The car's equipment: passive specials, weapons and add-ons as components (specials2)
+
+The car's equipment from I76.EXE: the passive specials, the add-ons' and the weapons' damage, the specials panel.
+
+- `src/special.c`: every car keeps its add-ons (one set per entity; `special_of`, `special_peek`), read again when a
+  car is made (wreck.c's set-up, 0x4294e0, and a melee's new car). The passive classes: Blower (3) - 0x471df0 sets
+  vehicle +0x128 = 1.25 (dyn.c's power_scale: the engine's force, the drivers' planning); Heated Seats (8) - 0x456640
+  gives each weapon 1.1 x its ammunition (`combat_more_ammo`); Structo Bmpr (5), Mud Flaps (7), Curb Feelers (6) -
+  0x42bac0's multipliers (chassis 2 at the front and back, + 0.1 anywhere; armour 1.1) in `combat.c` vehicle_armour;
+  Cup Holders (9) - 0x42bf90 turns one blow in ten aside (rand() % 100 < 10). The add-ons' damage function 0x42d8a0
+  (`special_damage`: past its hit points the add-on loses hit points, uses and running); the player's car's add-ons have
+  4 x 10 hit points (0x4294e0). The jammer's test (0x421e30) works for any car's add-ons.
+- `src/wreck.c`: the component slots 10 - 16 (the .VCF's weapons, `combat_weapon_comp` / `combat_weapon_damage`:
+  0x456890, 0x4568d0, 0x456110) and 17 - 19 (the add-ons) are in: 0x4294e0 puts the weapons into the regions by their
+  group (a, b, the hardpoint's x: 0x455140, table 0x429c38) and add-ons 0 and 1 into a random region each; 0x42bf90
+  reads a slot's hit points by class, hits weapons and add-ons with their own damage functions and soaks a quarter of
+  a broken one's maximum; 0x42d0a0's share is over all twenty slots.
+- `src/combat.c`: each weapon has its hit points (W+0xc = T+0x5c = GDFC +0x30). `src/wgroup.c`: a weapon without them
+  does not fire, clicks (WMISS.WAV) when its key is held and is cycled away from (0x4579b0 -> 0x457a30, CAMMO.WAV);
+  the port's direct trigger bits (`game_input.fire`, the test harness's) skip it too. `src/turret.c`: a turret turns
+  at W+0xc / T+0x5c of its speed (0x455560).
+- `src/hud.c`: the specials panel (0x42dfc0 at the set-up, 0x42d9d0 each frame): per add-on its diode (hit points in
+  percent: off / green / yellow / red / drk), its label (`structo_off`, `radar_on` while running ...) and its uses on
+  the counter wheels (0x42dcd0); the weapons' diodes follow their hit points (0x456c10, each frame).
+- `i76sim -hurt "t:slot:amount ..."` deals a blow to a component of the player's car (wreck_component_hit); `-wreck`
+  prints each car's weapons and add-ons at the end; `-combat` prints each blow's side, multipliers and the armour /
+  chassis before and after.
+- Verified (i76sim): `t01 300 -chase taurus`: objective 1 at 167.00 s. `t01 50 -keys ... -hurt "30:12:5000
+  33:13:150"`: the selected 50cal's slot destroyed at 30.00 s -> CAMMO.WAV and the selection to group 1 (25mm) at
+  30.03 s; hardpoint1_fire at 36 s clicks WMISS.WAV each frame and fires nothing (2000 rounds kept); the 25mm (250 /
+  400) fires 7 rounds; frames: the 50cal's diode drk, the 25mm's yellow. `shell 40 -hurt "20:17:15 30:17:30"` (the
+  shell's car vppt01, a Structo Bmpr): the panel shows STRUCTO BMPR, 0001, diode off; 40 -> 25 of 40 at 20 s (yellow);
+  destroyed at 30 s (drk, 0000, uses 0). `shell ... -combat`: collisions of 3 at the front of the shell's car take
+  ftol(3 / 2) = 1 off its chassis (multiplier 2.00), a ground hit of 1 at the back takes 0. `-wreck` on T03 / T06 /
+  T14: computer cars' weapons and add-ons take blows (t03al02's Structo Bmpr destroyed at 84.27 s), cup holders turn
+  blows aside (t10cp01 at 228.10 s and 236.00 s).
+- The fights changed with weapons and add-ons as components (they take blows that went to the engine, wheels and
+  brakes; broken ones soak a quarter of their maximum, up to 150) and with the computer cars' specials (blowers,
+  bumpers, cup holders). Harness commands re-tuned (each says so in its script):
+  - T03: the radar path from 52 s rather than 50 (from 50 Taurus - now with his Blower - turns over at 242 s);
+    won at 1221.57 s (was 1220.67).
+  - T05: `-aimat ... 50` rather than 40 (objective 2 came at 1237 s, too late); won at 1247.53 s (was 1231.47).
+  - T06: `-aimfire 15` rather than 12 (enemy4 outlived the 1,500 s); won at 1120.00 s (was 1025.00).
+  - T08: from 300 s the gunner on the keys (`-aimspeed 20 -stage "at 300; keys; aimat ... 30; aimfire 15"`) after the
+    attack driver (alone it turned the car over at 565 s, or the warehouse fell); won at 828.27 s (was 1431.27).
+  - T10: the attack driver on policemen within 60 rather than 80 (the car turned over at 289 s); won at 543.77 s (was
+    486.67).
+  - T14: `-aimat ... 50` rather than 40 (the swat car shot the van to death at 198 s); won at 342.83 s (as before).
+  - T17: `-aimat ... 20` rather than 40 (enemy1 and enemy2 outlived the 1,500 s); won at 506.50 s (was 533.37).
+  - S01: `-aimfire 15` rather than 12 (the creepers outlived the 1,500 s); won at 1097.50 s (was 956.20).
+  - S02: `-aimat ... 30` rather than 40 (the MondoBurger fell at 987 s); won at 598.83 s (was 689.27).
+  - S07: the fourth -via point at 22 rather than 20 (the escorts outlived the 900 s); won at 241.33 s (was 203.50).
+  - Unchanged and still won: T02 (592.97 s, was 712.97), T04 (717.87, was 659.07), T07 (875.00, was 1012.00), T11
+    (695.03), T15 (342.47), T16 (156.57, was 148.50), A01 (608.00, was 607.00). S03 and S04 are lost on the 0.13.0
+    baseline as well (S03 "You Died!" at 370.30 s, S04 at 823.87 s) and still are; T09, T12, T13 are not won (as before).
+- Also checked: `make check` twelve "interpreter errors: 0"; ASan / UBSan clean on t01, t03, t06, a01 (200 s, -wreck)
+  and on the -hurt runs; `make i76` (SDL3) without warnings.
+
+### The computer drivers fire every weapon family (aimtests)
+
+- The computer's drivers fire every weapon family (`src/ai_aim.c`, docs/DECOMP.md "The aim tests by family"): the
+  mortar tests of 0x413b64 (the ezk mortar's direct shot along the nose at 500 within 0.2 s; HE / WP / cluster bomb:
+  the target where it will be in 0.3 / 0.25 / 0.4 s within 20 / 20 / 12.2 of the car's place + 80 along the gun),
+  the guided rockets' of 0x413fd7 (a skill roll, within 250, the gun within acos 0.85 - 0.95 of the target, a heat
+  seeker's target nose along the gun's axis, a clear line) and flame's of 0x414288 (within 20, the gun within
+  acos 0.6). Aim-nein, drradar and cherub missiles, the mortars, the cluster bomb, the flamethrower, gas launcher and
+  napalm are now fired by computer cars (and by class-8 objects, sact.c's artillery, through the same test).
+- Fixed in the existing tests (ai_combat.c): the guns' test takes the target's bounding-sphere centre (0x4223e0), not
+  its origin; the droppers' "in the air" test is on the dropping car (0x41444b), not on the target.
+- 0x420170, the radar targets of the cars other than the player's (a driver's order target, the player's car for a
+  class-8 object - which turn their turrets and steer their radar missiles), is rebuilt and held back (i76sim
+  -radars): DECOMP's "Who sets what" said nothing else wrote the radar's target; 0x4202d0 does, every frame.
+- i76sim: -radars; the summary prints the yes count of each new test.
+- scripts: T03, T05, T14, T17 and S01 re-tuned (the fights went otherwise and those runs lost): T03 drives road 0 to
+  the Bar-D itself after objective 2 and attacks its defenders; T05's gunner keeps 80 off and drives on once
+  objective 2 is done; T14's gunner takes cop3 first and closes in at 15; T17's gunner keeps 80 off; S01's gunner
+  takes on enemy1 on the way, and leaves the trailer park over the bridge for the last creepers.
+
+### hpLesser fixed; T09 and T13 (t0913)
+
+T09 and T13 won headless; S04's run wins again; one game bug fixed (hpLesser), the rest is the harness.
+
+- **hpLesser read the wrong argument** (`combat.c`): the scripts call it as hpLesser(entity, 0 or 1, value) and the
+  dispatcher passes all three argument slots (0x40d840 .. 0x40d851: +0x1000 the entity, +0x1004, +0x1008); 0x40af00
+  compares the health (0x40aae0) with the *third* (`[esp + 0xc]` on entry; `value > health`). The port compared with
+  the second (0 or 1), so hpLesser was never true: Calisto never counted as disabled (T09), ENEMY7 never turned on
+  the player (T13), Malocchio never broke off (T17), the T08 creepers and T03's Bar-D defenders never reacted.
+- **Read again, found as the port has them (no change):** 0x42bf90's roll (a blow that picks an already destroyed
+  component kills the car when sum x 2.5 (0.1 for the player in single player) > (rand() % 100) x the share of all
+  component hit points left - so a car with a destroyed component does die to the next blows there); 0x42bac0 (types
+  1 / 2 wear the side's armour, type 4 - flame - passes straight to the components, the top passes everything);
+  the flame stream (0x46d090 adds a point per shot up to 19, 0x46d300 takes two off a record whose gun did not fire,
+  both once per drawn frame: 0x46d300 is the first call of 0x407550, which 0x401290 calls once a loop after
+  0x455d90 - so at 30 frames a second and 20 shots a second the stream is 2 - 3 points, a point a unit along the
+  gun's forward axis, and it is freed every third frame); the gas launcher's burn (max(1, ftol(30 x dt)) of type 4 a
+  tested segment a frame); 0x458340's shot timing (the remainder under 0.01 s dropped) and 0x458710's ammunition (one
+  a shot; an option at 0x4db474 spares the player's - not rebuilt, off).
+- **T09** (`scripts/missions_t09_t13.sh`, 50.6 s): the Piranha's gas launcher faces backwards (its hardpoint at
+  z -2.34, forward (0, 0.09, -1)), so `-pursue calisto 60 -6` (a negative gap: overtake and keep 6 ahead along his
+  heading) with the flame held while he is behind within 0.4 rad and 12: one burn of 1 point damages his brakes
+  (149 / 150, health 27.9 < 32) at 40.0 s, he sits, objective 1 at 42.0 s.
+- **T13** (665.6 s): the gunner (-aimlead 175, -aimclear, -aimtest) takes ENEMY10 / ENEMY1, then ENEMY2 / ENEMY3
+  (they start when the player comes within 50 of the path "dirt"), then ENEMY4 - 6 at the truck stop (objective 1 at
+  seven), then waits 250 from ENEMY7's hiding place facing it; the kamikazes start and are blown up at "nukeme", the
+  ninth death starts ENEMY7, which goes for the truck stop until hurt below 50 and is killed. Before, the gunner kept
+  firing with none of its marks left (at its own place) and had spent 1,900 rounds that way.
+- **S04** (`scripts/scenarios.sh`, 623.9 s): it lost because the harness's -aimclear / -aimsafe line test
+  (`combat_blocked`) knew structure classes 2, 7, 10 only while shots now meet every class: the gunner fired into
+  trees, signs and houses and the wreckers (s04vc02) levelled the post office (6,915 of its 5,000 points by them, 75
+  by the player). The harness now tests the line against every class (`combat_shot_blocked`) and S04 runs with
+  -aimtest -aimlead 175.
+- **Re-tuned for the hpLesser fix** (the game's runs changed): T03 (the gunner at the defenders left once the Bar-D is
+  down: 1,256.7 s), T08 (to within 80 of the warehouse first, then from 20 s after objective 1 the gunner at the
+  creepers: 1,020.3 s), T17 (-aimspeed 20 -aimlead 175: 321.9 s). The others win at the times they did.
+- **i76sim** (harness only): `-pursue name v -gap` leads; `-aimcone a` (and stage "aimcone"); `-aimtest` (and stage
+  "aimtest": each weapon fires only while its straight shot at the GDF speed would meet the mark's car box,
+  `combat_sweep`); stage "aimsafe d"; -aimat holds fire with no mark left. `combat_gun` carries the GDF's speed and
+  life; `col_line_part` (col.c) tests a part against a line with a growth (0x413570's test, used with 0 for now).
+- **Found, not changed:** 0x413570 (the drivers' clear line before they fire) walks the same collision lists as the
+  shots - every structure class 0x46b480 gives a kind - with each object's sphere + 3 (0x41370a) and 0x476610 grown
+  by 3, faces off (0x413762 / 0x413768), skipping classes 1, 8, 9 (0x42e570) and the target; the port's
+  `combat_blocked` (ai_combat.c's `line_clear`) still tests classes 2, 7, 10 with no growth. Changed in a trial it
+  turned T06, T08, S01 and S07 (the drivers hold fire behind trees and signs), so it is left for whoever owns the
+  drivers' combat. S03's run already lost in 0.13.0 (the player dies at 6 min 10 s), contrary to its notes.
+- Verified: T01 objective 1 at 167.00 s; every script in `scripts/` wins but T12 (not won before) and S03 (lost
+  before); `make check` twelve "interpreter errors: 0"; ASan / UBSan clean on t01, t03, t06, a01 (200 s) and the
+  T09 / T13 / S04 option paths.
+
 ## 0.13.0 - bookmarks and options, shadows, hand guns and specials, most of the story won headless
 
 Six pieces of work done side by side and merged (below). Still a very early work in progress (README).

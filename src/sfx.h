@@ -34,6 +34,8 @@
  */
 #ifndef I76_SFX_H
 #define I76_SFX_H
+#include <stdint.h>
+
 #include "vsnd.h"
 
 struct game;
@@ -62,5 +64,9 @@ int sfx_play_at(struct game *g, const char *name, const float at[3]);
 void sfx_stop(struct game *g, const char *name, int ent);
 /* vsnd.c's state, and whether I76_SFX tracing is on */
 struct vsnd *sfx_vehicles(struct game *g);
+/* detail: the options' sound bytes (I76PLYR.DEF +0x4e: music, effects, voice levels 0 .. 10, channels; 0x44b9c0 /
+ * 0x4671d0 / 0x467100); and the music level they gave (-1: none given) for music.c when it opens the CD's tracks */
+void sfx_set_levels(struct game *g, const uint8_t audio[6]);
+int  sfx_music_level(const struct game *g);
 int sfx_trace(const struct game *g);
 #endif

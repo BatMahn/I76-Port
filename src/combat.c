@@ -18,7 +18,9 @@
 #include "stab.h"
 #include "handgun.h"
 #include "proj.h"
+#include "special.h"
 #include "turret.h"
+#include "heli.h"
 
 #define MAX_WEAPONS 8
 #define MAX_SHOTS   512
@@ -45,6 +47,7 @@ typedef struct {
     uint32_t htype;
     turret  *tur;                  /* turret.c: a turret's parts (hardpoint type 3), NULL otherwise */
     int      hand;                 /* handgun.c: 1 / 2 a hand gun (0x433e40), 0 a .VCF's weapon */
+    int      hp, hp_max;           /* W+0xc, T+0x5c: GDFC +0x30 (0x457160); the .VCF's weapons are components 10 - 16 */
 } weapon;
 
 typedef struct {
@@ -183,6 +186,7 @@ static void vehicle_setup(game *g, int i, cent *ce)
         w->htype = type;
         /* 0x457160: the ammunition is GDFC +0x5e (two copies of it, the lesser kept) */
         w->ammo = (int)w->d.rounds;
+        w->hp = w->hp_max = (int)w->d.hp;            /* W+0xc = T+0x5c (0x457160) */
         if (type == 3) w->tur = turret_new(g, i, vcf.weapon[k].gdf, &w->d, hm);   /* 0x486db0, 0x457160 */
         ce->nweap++;
     }
@@ -197,6 +201,7 @@ static void vehicle_setup(game *g, int i, cent *ce)
         memcpy(w->m, hd.m, sizeof w->m);
         memcpy(w->hm, hd.m, sizeof w->hm);
         w->ammo = (int)w->d.rounds;
+        w->hp = w->hp_max = (int)w->d.hp;            /* the hand gun's type record +0x5c (0x454e20) */
         w->hard_type = hd.b;
         w->htype = (uint32_t)hd.b;
         w->mount = hd.mount;
@@ -311,28 +316,29 @@ destroyed:
 }
 
 /* 0x42bac0: the side's armour and chassis take what they can; returns what is left of the counted amounts */
-static int vehicle_armour(cent *ce, int side, dmg_info *D)
+static int vehicle_armour(game *g, int ent, cent *ce, int side, dmg_info *D)
 {
-    /* multipliers: 2 (+0.1) for the chassis at the front and back and 1.1 for the armour, with the add-ons of
-     * classes 5, 7, 6 fitted in the record's +0x3ec .. +0x3f4 - not rebuilt (no add-ons: 1) */
-    const float mc = 1.0f, ma = 1.0f;
+    /* multipliers: 2 for the chassis at the front and back with a Structo Bumper (class 5), + 0.1 with Mud Flaps
+     * (7), 1.1 for the armour with Curb Feelers (6) - special.c */
+    float mc = 1.0f, ma = 1.0f;
     if (side < 0 || side > 4) return 0;
+    special_armour(g, ent, side, &mc, &ma);
     if (side == 4) {
         if (D->types & 8) {
-            uint32_t have = (uint32_t)ftol((float)ce->chassis_shown[4] * mc), d = (uint32_t)D->amount[3];
+            uint32_t have = (uint32_t)ftol((double)ce->chassis_shown[4] * mc), d = (uint32_t)D->amount[3];
             if (have < d) ce->chassis_shown[4] = 0;
             else ce->chassis_shown[4] -= ftol((double)d / mc);
         }
         for (int k = 0; k < 4; k++) {
             if (!(D->types & 3)) continue;
-            uint32_t have = (uint32_t)ftol((float)ce->armour_shown[4] * ma), d = (uint32_t)D->amount[k];
+            uint32_t have = (uint32_t)ftol((double)ce->armour_shown[4] * ma), d = (uint32_t)D->amount[k];
             if (have < d) ce->armour_shown[4] = 0;
             else ce->armour_shown[4] -= ftol((double)d / ma);
         }
     } else {
         /* (option bits 0x10 and 8 of 0x5e14e4 make the player's car proof against collisions and shots: off) */
         if (D->types & 8) {
-            uint32_t have = (uint32_t)ftol((float)ce->chassis[side] * mc), d = (uint32_t)D->amount[3];
+            uint32_t have = (uint32_t)ftol((double)ce->chassis[side] * mc), d = (uint32_t)D->amount[3];
             if (have < d) {
                 D->amount[3] = (int32_t)(d - have);
                 ce->chassis[side] = ce->chassis_shown[side] = 0;
@@ -345,7 +351,7 @@ static int vehicle_armour(cent *ce, int side, dmg_info *D)
         }
         for (int k = 0; k < 4; k++) {
             if (!(D->types & 3)) continue;
-            uint32_t have = (uint32_t)ftol((float)ce->armour[side] * ma), d = (uint32_t)D->amount[k];
+            uint32_t have = (uint32_t)ftol((double)ce->armour[side] * ma), d = (uint32_t)D->amount[k];
             if (have < d) {
                 D->amount[k] = (int32_t)(d - have);
                 ce->armour[side] = ce->armour_shown[side] = 0;
@@ -370,6 +376,7 @@ static void vehicle_damage(game *g, int ent, dmg_info *D, const float point[3])
 {
     cent *ce = &g->combat->e[ent];
     dyn_car *car = &g->ent[ent].car;
+    if (g->ent[ent].def->cls == 9) { heli_damage(g, ent, D); return; }   /* class 9's 0x431c60, not 0x429eb0 (heli.c) */
     if (car->flags & 0x20) return;                 /* dead already */
     if (!point) return;
     float l = sqrtf(point[0] * point[0] + point[1] * point[1] + point[2] * point[2]);
@@ -390,7 +397,15 @@ static void vehicle_damage(game *g, int ent, dmg_info *D, const float point[3])
     }
     /* D+6 bit 0 (the hand gun, kind 18): against a car in good health (0x40aae0 above 33) it is five points of type 0 */
     if ((D->extra & 1) && health(g, ent) > 33.0) { D->types = 1; D->amount[0] = 5; }
-    int rest = vehicle_armour(ce, side, D);
+    int before_a = side < 4 ? ce->armour[side] : ce->armour_shown[4], before_c = side < 4 ? ce->chassis[side] : ce->chassis_shown[4];
+    int rest = vehicle_armour(g, ent, ce, side, D);
+    if (g->combat->trace) {
+        float mc, ma;
+        special_armour(g, ent, side, &mc, &ma);
+        printf("  [%6.2f]   %s side %d (multipliers chassis %.2f, armour %.2f): armour %d -> %d, chassis %d -> %d, %d passes on\n", g->time,
+               g->ent[ent].def->name, side, (double)mc, (double)ma, before_a, side < 4 ? ce->armour[side] : ce->armour_shown[4], before_c,
+               side < 4 ? ce->chassis[side] : ce->chassis_shown[4], rest);
+    }
     debris_side(g, ent, side, combat_side_share(g, ent, side));   /* 0x42d010 -> 0x42c4b0: the side's skin (debris.c) */
     ce->penetrated += rest;
     g->combat->st.penetrated += rest;
@@ -803,6 +818,14 @@ static void projectile_update(game *g, shot *s, float dt)
     memcpy(s->pos, end, sizeof end);
 }
 
+/* 0x456830 / 0x455560: the weapon's hit points over its type's, as unsigned 64-bit integers divided on the x87
+ * (stored as a float by 0x455560); a type with none gives 0 / 0 or x / 0 */
+static float weapon_share(const weapon *w)
+{
+    if (!w->hp_max) return w->hp ? 3.4028235e38f : 0.0f;
+    return (float)((double)(uint32_t)w->hp / (double)(uint32_t)w->hp_max);
+}
+
 void combat_tick(game *g, unsigned fire_mask, float dt)
 {
     combat_sys *c = g->combat;
@@ -812,13 +835,16 @@ void combat_tick(game *g, unsigned fire_mask, float dt)
     /* 0x455350 from the player's keys (the port's control: one bit per weapon) */
     if (g->player >= 0 && !g->cine && !(g->ent[g->player].car.flags & 0x20)) {
         cent *ce = &c->e[g->player];
-        for (int k = 0; k < ce->nweap; k++)
-            if (fire_mask & (1u << k)) ce->w[k].trigger = 1;
+        for (int k = 0; k < ce->nweap; k++)   /* (as 0x4577c0: not a weapon without hit points - wgroup.c clicks for it) */
+            if ((fire_mask & (1u << k)) && ce->w[k].hp > 0) ce->w[k].trigger = 1;
     }
     /* 0x455d90 -> 0x455560: the turrets turn (turret.c), then 0x458340: every weapon */
     for (int i = 0; i < g->nent; i++)
         for (int k = 0; k < c->e[i].nweap; k++)
-            if (c->e[i].w[k].tur) turret_frame(g, c->e[i].w[k].tur, dt, c->e[i].w[k].m);
+            if (c->e[i].w[k].tur) {
+                turret_wear(c->e[i].w[k].tur, weapon_share(&c->e[i].w[k]));   /* 0x455560: W+0xc / T+0x5c */
+                turret_frame(g, c->e[i].w[k].tur, dt, c->e[i].w[k].m);
+            }
     for (int i = 0; i < g->nent; i++) {
         cent *ce = &c->e[i];
         for (int k = 0; k < ce->nweap; k++) weapon_frame(g, i, &ce->w[k], dt);
@@ -960,7 +986,8 @@ static double health(const game *g, int ent)
         }
         return least * 100.0;
     }
-    return 100.0;   /* classes 8, 9 (+0x508's record) are not rebuilt */
+    if (cls == 9) return heli_health(g, ent);      /* 0x40aea1 (heli.c) */
+    return 100.0;   /* class 8 (+0x508's record) is not rebuilt */
 }
 
 int combat_action(game *g, int m, int id, int argc)
@@ -976,9 +1003,11 @@ int combat_action(game *g, int m, int id, int argc)
     }
     switch (id) {
     case FSM_HPLESSER:
-        /* 0x40af00 (entity, value): health below the value */
-        if (ent[0] < 0 || !a[1]) return 0;
-        return (double)*a[1] > health(g, ent[0]);
+        /* 0x40af00 (entity, -, value): health below the value. The dispatcher (0x40d840 .. 0x40d851) pushes the
+         * call's three argument slots (+0x1000 as the entity, +0x1004, +0x1008) and 0x40af00 compares with the
+         * third ([esp + 0xc] on entry); the scripts' second argument (0 or 1) is not read (t0913: was a[1]) */
+        if (ent[0] < 0 || !a[2]) return 0;
+        return (double)*a[2] > health(g, ent[0]);
     case FSM_ISSHOT: case FSM_ISATTACKED: case FSM_ISRAMMED: {
         /* 0x40aaa0, 0x40b0c0 (and 0x40d8b6): this frame or the last; asking clears it (isAttacked clears all three) */
         if (ent[0] < 0 || !g->ent[ent[0]].has_car) return 0;
@@ -1067,6 +1096,68 @@ int combat_vehicle(const game *g, int ent, int armour[4], int chassis[4])
     return 0;
 }
 
+/* 0x456640 (heated seats, from 0x471df0): each weapon of the car's groups - the .VCF's weapons - gets 1.1 x its
+ * ammunition (0x4551d0's +0x44 = W+0x18, x 1.1 on the x87, ftol; written back as 0x4552a0 does) */
+void combat_more_ammo(game *g, int ent)
+{
+    if (!g->combat || ent < 0 || ent >= g->nent) return;
+    cent *ce = &g->combat->e[ent];
+    for (int k = 0; k < ce->nweap; k++)
+        if (!ce->w[k].hand) ce->w[k].ammo = ftol((double)ce->w[k].ammo * (double)1.1f);
+}
+
+/* the .VCF's weapon j as component 10 + j (0x4863d0: the first free of slots 10 - 16, in WEPN order) */
+static weapon *comp_weapon(const game *g, int ent, int j)
+{
+    if (!g->combat || ent < 0 || ent >= g->nent || j < 0 || j > 6) return NULL;
+    cent *ce = &g->combat->e[ent];
+    if (j >= ce->nweap || ce->w[j].hand) return NULL;
+    return &ce->w[j];
+}
+
+int combat_weapon_comp(const game *g, int ent, int j, int *hp, int *hp_max, int *a, int *b, float *x)
+{
+    const weapon *w = comp_weapon(g, ent, j);
+    if (!w) return 0;
+    *hp = w->hp;                    /* 0x456890: W+0xc */
+    *hp_max = w->hp_max;            /* 0x4568d0: T+0x5c */
+    /* 0x455140: the group's +8 (HLOC +0x14), +0xc (its type, 3 for a turret gun) and the hardpoint's position x */
+    *a = w->hard_a;
+    *b = w->hard_type;
+    *x = w->hm[9];
+    return 1;
+}
+
+int combat_weapon_damage(game *g, int ent, int j, dmg_info *D)
+{
+    weapon *w = comp_weapon(g, ent, j);
+    if (!w) return 0;
+    /* 0x456110: each counted amount in turn (unsigned compares): above the hit points it keeps the excess, the hit
+     * points go to 0 and the answer becomes 1 (the loop goes on); otherwise it comes off them and is used up */
+    int gone = 0;
+    for (int k = 0; k < 4; k++) {
+        if (!(D->types & (1u << k))) continue;
+        uint32_t a = (uint32_t)D->amount[k], hp = (uint32_t)w->hp;
+        if (a > hp) {
+            D->amount[k] = (int32_t)(a - hp);
+            gone = 1;
+            w->hp = 0;
+        } else {
+            w->hp = (int)(hp - a);
+            D->amount[k] = 0;
+        }
+    }
+    return gone;
+}
+
+int combat_weapon_hp(const game *g, int ent, int k, int *hp, int *hp_max)
+{
+    if (!g->combat || ent < 0 || ent >= g->nent || k < 0 || k >= g->combat->e[ent].nweap) return 0;
+    *hp = g->combat->e[ent].w[k].hp;
+    *hp_max = g->combat->e[ent].w[k].hp_max;
+    return 1;
+}
+
 int combat_weapons(const game *g, int ent, char names[][17], int ammo[], int max)
 {
     if (!g->combat || ent < 0 || ent >= g->nent) return 0;
@@ -1091,6 +1182,7 @@ int combat_load_weapon(game *g, int ent, int k, const char *gdf)
     free(d);
     w->d = def;
     w->ammo = (int)def.rounds;
+    w->hp = w->hp_max = (int)def.hp;
     /* the gun on the hardpoint, as vehicle_setup puts it there */
     float gm[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 }, *hm = w->hm;
     uint32_t type = def.index >= 10 ? 3 : w->htype;
@@ -1139,6 +1231,8 @@ int combat_guns(const game *g, int ent, combat_gun *out, int max)
         out[n].kind = (int)w->d.kind;
         out[n].turret = w->hard_type == 3;
         out[n].ord_speed = w->d.ord_4;
+        out[n].speed = w->d.speed;
+        out[n].life = w->d.life > 0 || w->d.life < 0 ? w->d.life : 5.0f;
         gun_world(&g->ent[ent], w, out[n].pos, out[n].fwd);
     }
     return n;
@@ -1162,10 +1256,12 @@ void combat_pull(game *g, int ent, int k)
     g->combat->e[ent].w[k].trigger = 1;
 }
 
-int combat_blocked(const game *g, const float p0[3], const float p1[3], int ignore)
+static int line_blocked(const game *g, const float p0[3], const float p1[3], int ignore, int all)
 {
     /* the parts of the solid structures as projectile_hits sees them (kind 0x1000 left out), the segment as one
-     * step of time 1 */
+     * step of time 1. (t0913: 0x413570 itself walks the same collision lists as the shots - every structure class
+     * 0x46b480 gives a kind - with each object's sphere + 3 (0x41370a) and 0x476610 grown by 3, faces off
+     * (0x413762 / 0x413768); the drivers' test below keeps classes 2, 7, 10 and no growth: KNOWN_ISSUES) */
     float v[3], lo[3], hi[3];
     if (!g->combat) return 0;
     for (int i = 0; i < 3; i++) {
@@ -1177,21 +1273,37 @@ int combat_blocked(const game *g, const float p0[3], const float p1[3], int igno
         const game_entity *e = &g->ent[i];
         if (i == ignore || !e->solid || e->scene_id < 0 || e->has_car) continue;
         uint32_t cls = e->def->cls;
-        if (!(cls == 2 || cls == 7 || cls == 10)) continue;
-        float c[3];
+        if (all ? !fixed_class(cls) : !(cls == 2 || cls == 7 || cls == 10)) continue;
+        float c[3], br = e->bound_radius;
         for (int k = 0; k < 3; k++) c[k] = e->pos[k] + e->right[k] * e->bound_centre[0] + e->up[k] * e->bound_centre[1] + e->fwd[k] * e->bound_centre[2];
-        if (c[0] + e->bound_radius < lo[0] || c[0] - e->bound_radius > hi[0] || c[2] + e->bound_radius < lo[2] || c[2] - e->bound_radius > hi[2]) continue;
+        if (c[0] + br < lo[0] || c[0] - br > hi[0] || c[2] + br < lo[2] || c[2] - br > hi[2]) continue;
         const cent *ce = &g->combat->e[i];
         int models = scene_object_models(g->scn, e->scene_id);
         for (int k = 0; k < models; k++) {
             float plo[3], phi[3], rad, pp[3], pr[3], pu[3], pf[3], w2, n2[3], l2[3];
             int pi = scene_object_part_index(g->scn, e->scene_id, k);
             if (pi >= 0 && pi < ce->nparts && ((ce->part[pi].flags & 0xf000) == 0x1000 || (ce->part[pi].eflags & FLAG_DESTROYED))) continue;
+            if (all) {
+                /* t0913: as a shot meets the part (0x4768c0 without the faces): its sphere, then its box */
+                int how = col_line_part(g, i, k, p0, v, 1.0f, 0.0f);
+                if (how == 1) return 1;
+                if (how != 2) continue;
+            }
             if (scene_object_part(g->scn, e->scene_id, k, plo, phi, &rad, pp, pr, pu, pf)) continue;
             if (segment_box(p0, v, 1.0f, pp, pr, pu, pf, plo, phi, &w2, n2, l2)) return 1;
         }
     }
     return 0;
+}
+
+int combat_blocked(const game *g, const float p0[3], const float p1[3], int ignore)
+{
+    return line_blocked(g, p0, p1, ignore, 0);
+}
+
+int combat_shot_blocked(const game *g, const float p0[3], const float p1[3], int ignore)
+{
+    return line_blocked(g, p0, p1, ignore, 1);
 }
 
 int combat_rammed(const game *g, int ent)
@@ -1226,7 +1338,7 @@ double combat_side_share(const game *g, int ent, int side)
 int combat_vehicle_armour(game *g, int ent, int side, dmg_info *D)
 {
     if (!g->combat || ent < 0 || ent >= g->nent || !g->ent[ent].has_car) return 0;
-    return vehicle_armour(&g->combat->e[ent], side, D);
+    return vehicle_armour(g, ent, &g->combat->e[ent], side, D);
 }
 
 static void game_logf(game *g, const char *fmt, ...)

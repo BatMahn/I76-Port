@@ -172,7 +172,8 @@ static int add_car(game *g, struct melee *m, const char *car, int player)
     e->yaw = atan2f(d->fwd[0], d->fwd[2]);
     e->scene_id = scene_add(g->scn, d->name, 1, d->right, d->up, d->fwd, d->pos);
     if (e->scene_id < 0) {
-        /* 0x462b90: "Interstate '76 cannot load vehicle %s" (fatal there) */
+        /* 0x462b90: "Interstate '76 cannot load vehicle %s" through 0x402c80 - a bare ret in the retail build, so the
+         * original says nothing and goes on without the car (sweep: game.c refuses a melee whose player car fails) */
         char line[80];
         snprintf(line, sizeof line, "Interstate '76 cannot load vehicle %s", d->name);
         game_log(g, line);

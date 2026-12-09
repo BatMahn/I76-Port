@@ -10,6 +10,7 @@
 
 #include "game.h"
 #include "stab.h"
+#include "ai_aim.h"
 
 #define PI_F  3.14159265f
 #define QUARTER_PI 0.785398163f    /* 0x4a57cc */
@@ -406,6 +407,7 @@ static int line_clear(game *g, int ei, int ti)
     }
     return !combat_blocked(g, p0, p1, ti);
 }
+int aic_line_clear(game *g, int ei, int ti) { return line_clear(g, ei, ti); }   /* for ai_aim.c */
 
 /* 0x4099e0: one car a frame may look (the k-th to ask gets it, k going round) - the port keeps the round in two
  * statics (0x50545c, 0x505448, 0x50544c), reset at the drivers' frame end by 0x409020 only while jamming */
@@ -603,12 +605,13 @@ static int aim_gun(game *g, int ei, int ti, float skill_d, float skill_c, const 
     r += aic_rand(g) % 1000;
     r += aic_rand(g) % 1000;
     if (skill_d * 6000.0f < (float)r) return 0;
-    float myvel[3], myspeed, tv[3] = { 0, 0, 0 }, tspeed = 0, pv[3], d[3], dv[3], l2 = 0, dot = 0, tc;
+    float myvel[3], myspeed, tv[3] = { 0, 0, 0 }, tspeed = 0, pv[3], d[3], dv[3], l2 = 0, dot = 0, tc, c[3];
+    aia_centre(g, ti, c);                                    /* 0x4223e0: the target's bounding-sphere centre */
     aic_motion(e, myvel, &myspeed);
     if (is_vehicle(g, ti)) aic_motion(t, tv, &tspeed);
     for (int k = 0; k < 3; k++) {
         pv[k] = gun->fwd[k] * gun->ord_speed + myvel[k];     /* the shot's velocity */
-        d[k] = gun->pos[k] - t->pos[k];
+        d[k] = gun->pos[k] - c[k];
         dv[k] = tv[k] - pv[k];
         l2 += dv[k] * dv[k];
         dot += dv[k] * d[k];
@@ -621,7 +624,7 @@ static int aim_gun(game *g, int ei, int ti, float skill_d, float skill_c, const 
     if (!(tc < 4.0f)) return 0;
     float miss2 = 0;
     for (int k = 0; k < 3; k++) {
-        float pp = pv[k] * tc + gun->pos[k], pt = t->pos[k] + tv[k] * tc;   /* 0x414d50 */
+        float pp = pv[k] * tc + gun->pos[k], pt = c[k] + tv[k] * tc;   /* 0x414d50 */
         miss2 += (pp - pt) * (pp - pt);
     }
     float miss = sqrtf(miss2), room;
@@ -673,7 +676,7 @@ static int aim_dropper(game *g, int ei, int ti)
     const game_entity *e = &g->ent[ei], *t = &g->ent[ti];
     if (!is_vehicle(g, ti) || e->def->cls == 8) return 0;
     if (!(e->car.direction >= 1.0f)) return 0;
-    if (t->def->cls == 1 && (t->car.flags & DYN_AIRBORNE)) return 0;
+    if (e->def->cls == 1 && (e->car.flags & DYN_AIRBORNE)) return 0;   /* the shooter's own vehicle +0x454 & 4 */
     float myvel[3], myspeed, tv[3], tspeed, tc, p[3];
     aic_motion(e, myvel, &myspeed);
     float ahead = (t->pos[0] - e->pos[0]) * myvel[0] + (t->pos[1] - e->pos[1]) * myvel[1] + (t->pos[2] - e->pos[2]) * myvel[2];
@@ -688,20 +691,11 @@ static int aim_dropper(game *g, int ei, int ti)
     return m2 < 6.25f;
 }
 
-/* 0x413b10: the aim test, by the weapon's family (the weapon-type table's +0x54) */
+/* 0x413b10: the aim test, by the weapon's family (the weapon-type table's +0x54; the jump table 0x414d0c) */
 static int aim(game *g, int ei, int ti, const combat_gun *gun)
 {
     const ai_car *a = g->ent[ei].ai;
-    switch (gun->family) {
-    case 1: case 2: return aim_gun(g, ei, ti, a->skill_a828, a->skill_a824, gun);
-    case 4:
-        /* indices 1 - 3 and 11 - 13 (0x413fd7, guided) are not rebuilt; the others aim as guns */
-        if ((gun->index >= 1 && gun->index <= 3) || (gun->index >= 11 && gun->index <= 13)) return 0;
-        return aim_gun(g, ei, ti, a->skill_a828, a->skill_a824, gun);
-    case 6: return aim_dropper(g, ei, ti);
-    case 3: case 5: return 0;       /* mortars (0x413b64), flame (0x414288): not rebuilt */
-    default: return 0;              /* 0x4a936c / 0x4a9394: an error */
-    }
+    return aic_aim_skilled(g, ei, ti, a->skill_a828, a->skill_a824, gun);
 }
 
 /* sact.c (0x428e80): 0x413b10 with the skills given - the class-8 guns ask with 1 and 1 */
@@ -709,11 +703,14 @@ int aic_aim_skilled(game *g, int ei, int ti, float skill_d, float skill_c, const
 {
     switch (gun->family) {
     case 1: case 2: return aim_gun(g, ei, ti, skill_d, skill_c, gun);
+    case 3: return aia_mortar(g, ei, ti, skill_d, gun);                 /* 0x413b64 (ai_aim.c) */
     case 4:
-        if ((gun->index >= 1 && gun->index <= 3) || (gun->index >= 11 && gun->index <= 13)) return 0;
+        /* indices 1 - 3 and 11 - 13 guided (0x413fd7, ai_aim.c: byte table 0x414d34); the others aim as guns */
+        if ((gun->index >= 1 && gun->index <= 3) || (gun->index >= 11 && gun->index <= 13)) return aia_guided(g, ei, ti, skill_d, gun);
         return aim_gun(g, ei, ti, skill_d, skill_c, gun);
+    case 5: return aia_flame(g, ei, ti, gun);                           /* 0x414288 (ai_aim.c) */
     case 6: return aim_dropper(g, ei, ti);
-    default: return 0;
+    default: return 0;              /* 0x4a936c / 0x4a9394: an error */
     }
 }
 

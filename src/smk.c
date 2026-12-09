@@ -19,7 +19,8 @@ static unsigned bitn(bits *b, int n) { unsigned v = 0; int i; for (i = 0; i < n;
 
 /* ---- 8-bit Huffman tree ---- */
 typedef struct { int16_t *node; int n, cap; } tree8;   /* node: >= 0 child index pair base, leaf = -(value+1) */
-static int t8_add(tree8 *t) { if (t->n + 2 > t->cap) { t->cap = t->cap ? t->cap * 2 : 64; t->node = realloc(t->node, (size_t)t->cap * sizeof *t->node); } t->n += 2; return t->n - 2; }
+/* sweep: a damaged file's tree is cut off (a leaf) rather than grown past int16_t indices or on a failed realloc */
+static int t8_add(tree8 *t) { if (t->n + 2 > t->cap) { int16_t *g; if (t->cap >= 4096 || !(g = realloc(t->node, (size_t)(t->cap ? t->cap * 2 : 64) * sizeof *t->node))) return -1; t->node = g; t->cap = t->cap ? t->cap * 2 : 64; } t->n += 2; return t->n - 2; }
 /* node layout: pairs [left, right]; root is a single slot at index 0 stored as pair start of a virtual parent */
 static int16_t t8_build(tree8 *t, bits *b, int depth)
 {
@@ -27,6 +28,7 @@ static int16_t t8_build(tree8 *t, bits *b, int depth)
     if (!bit1(b)) return (int16_t)(-(int)bitn(b, 8) - 1);
     {
         int base = t8_add(t);
+        if (base < 0) return -1;
         int16_t l = t8_build(t, b, depth + 1), r;
         t->node[base] = l;
         r = t8_build(t, b, depth + 1);
@@ -50,8 +52,9 @@ typedef struct {
     int      empty;
 } bigtree;
 
-static int bt_addnode(bigtree *t) { if (t->n + 2 > t->cap) { t->cap = t->cap ? t->cap * 2 : 256; t->node = realloc(t->node, (size_t)t->cap * sizeof *t->node); } t->n += 2; return t->n - 2; }
-static int bt_addleaf(bigtree *t, int v) { if (t->nval + 1 > t->capval) { t->capval = t->capval ? t->capval * 2 : 256; t->val = realloc(t->val, (size_t)t->capval * sizeof *t->val); } t->val[t->nval] = v; return t->nval++; }
+/* sweep: as t8_add - at most 2^20 nodes and leaves (a real tree has at most 65,536 leaves); -1 when full */
+static int bt_addnode(bigtree *t) { if (t->n + 2 > t->cap) { int32_t *g; if (t->cap >= (1 << 20) || !(g = realloc(t->node, (size_t)(t->cap ? t->cap * 2 : 256) * sizeof *t->node))) return -1; t->node = g; t->cap = t->cap ? t->cap * 2 : 256; } t->n += 2; return t->n - 2; }
+static int bt_addleaf(bigtree *t, int v) { if (t->nval + 1 > t->capval) { int *g; if (t->capval >= (1 << 20) || !(g = realloc(t->val, (size_t)(t->capval ? t->capval * 2 : 256) * sizeof *t->val))) return -1; t->val = g; t->capval = t->capval ? t->capval * 2 : 256; } t->val[t->nval] = v; return t->nval++; }
 
 static int32_t bt_build(bigtree *t, bits *b, const tree8 *lo, int16_t lor, int haslo, const tree8 *hi, int16_t hir, int hashi, const int esc[3], int depth)
 {
@@ -59,12 +62,14 @@ static int32_t bt_build(bigtree *t, bits *b, const tree8 *lo, int16_t lor, int h
     if (!bit1(b)) {
         int l = haslo ? t8_get(lo, lor, b) : 0, h = hashi ? t8_get(hi, hir, b) : 0, v = l | h << 8, idx;
         idx = bt_addleaf(t, v);
+        if (idx < 0) return -1;
         if (v == esc[0]) { t->last[0] = idx; t->val[idx] = 0; }
         else if (v == esc[1]) { t->last[1] = idx; t->val[idx] = 0; }
         else if (v == esc[2]) { t->last[2] = idx; t->val[idx] = 0; }
         return -idx - 1;
     } else {
         int base = bt_addnode(t);
+        if (base < 0) return -1;
         int32_t l = bt_build(t, b, lo, lor, haslo, hi, hir, hashi, esc, depth + 1), r;
         t->node[base] = l;
         r = bt_build(t, b, lo, lor, haslo, hi, hir, hashi, esc, depth + 1);
@@ -90,6 +95,7 @@ static void bt_read(bigtree *t, bits *b)
     bit1(b);
     for (i = 0; i < 3; i++) if (t->last[i] < 0) t->last[i] = bt_addleaf(t, 0);
     free(lo.node); free(hi.node);
+    if (t->last[0] < 0 || t->last[1] < 0 || t->last[2] < 0) t->empty = 1;   /* sweep: a tree that could not be held */
 }
 
 static void bt_reset(bigtree *t) { int i; if (!t->empty) for (i = 0; i < 3; i++) t->val[t->last[i]] = 0; }
@@ -406,12 +412,12 @@ static size_t audio_packet(const uint8_t *p, size_t n, int16_t *out, size_t cap,
     } else {
         int pred[2];
         for (i = stereo; i >= 0; i--) pred[i] = (int)bitn(&b, 8);
-        for (i = 0; i <= stereo && k < nout; i++) out[k++] = (int16_t)((pred[i] - 128) << 8);
+        for (i = 0; i <= stereo && k < nout; i++) out[k++] = (int16_t)((pred[i] - 128) * 256);   /* sweep: * not << (negative) */
         for (; k < nout; k++) {
             int c = (int)(k & (size_t)stereo), v;
             v = root[c] < 0 && t[c].n == 0 ? 0 : t8_get(&t[c], root[c], &b);
             pred[c] = (pred[c] + v) & 0xff;
-            out[k] = (int16_t)((pred[c] - 128) << 8);
+            out[k] = (int16_t)((pred[c] - 128) * 256);
         }
     }
     for (i = 0; i < nt; i++) free(t[i].node);
@@ -472,15 +478,23 @@ int smk_audio(const smk *s, int16_t **out, size_t *samples, int *rate, int *chan
             al = rd32(p + i);
             if (al < 8 || i + al > fn) break;
             {
-                uint32_t unp = rd32(p + i + 4);
+                /* sweep: a compressed packet's unpacked size bounded (a damaged file asked for gigabytes), the raw
+                 * packet's from its length (its first word is a sample, not a size), and realloc's failure not leaking */
+                uint32_t unp = (s->arate[0] & 0x80000000u) ? rd32(p + i + 4) : al;
+                if (unp > (1u << 24)) break;
                 size_t need = n + unp + 16;
-                if (need > cap) { cap = need * 2; buf = realloc(buf, cap * sizeof *buf); if (!buf) return -1; }
+                if (need > cap) {
+                    int16_t *nb = realloc(buf, need * 2 * sizeof *buf);
+                    if (!nb) { free(buf); return -1; }
+                    buf = nb;
+                    cap = need * 2;
+                }
                 if (s->arate[0] & 0x80000000u) n += audio_packet(p + i + 4, al - 4, buf + n, cap - n, channels);
                 else {   /* uncompressed: raw 8-bit unsigned or 16-bit samples */
                     size_t q, cnt = (s->arate[0] & 0x20000000u) ? (al - 4) / 2 : al - 4;
                     *channels = (s->arate[0] & 0x10000000u) ? 2 : 1;
                     for (q = 0; q < cnt && n < cap; q++)
-                        buf[n++] = (s->arate[0] & 0x20000000u) ? (int16_t)(p[i + 4 + 2 * q] | p[i + 5 + 2 * q] << 8) : (int16_t)((p[i + 4 + q] - 128) << 8);
+                        buf[n++] = (s->arate[0] & 0x20000000u) ? (int16_t)(p[i + 4 + 2 * q] | p[i + 5 + 2 * q] << 8) : (int16_t)((p[i + 4 + q] - 128) * 256);
                 }
             }
         }

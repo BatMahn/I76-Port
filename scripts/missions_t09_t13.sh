@@ -3,7 +3,7 @@
 # changed for them: the points are the missions' own roads (I76_ROADS=1 i76tool <dir> msn <m>), driven on the keys
 # (-via, -stage) or by the original's drivers (-chase / -attack).
 #   sh scripts/missions_t09_t13.sh <gamedir> [t09|t10|t11|t12|t13]      (from the source folder, after "make")
-# T10 and T11 are won. T09, T12 and T13 are not won yet: what stops them is written beside each (and in CHANGELOG).
+# T09, T10, T11 and T13 are won. T12 is not won yet: what stops it is written beside it (and in CHANGELOG).
 set -eu
 DIR=$1
 ONLY=${2:-all}
@@ -13,16 +13,17 @@ show() { grep -E "objective [0-9]+ done|mission (over|FAILED)" || true; }
 if [ "$ONLY" = all ] || [ "$ONLY" = t10 ]; then
   # west on road 2 to the roadblock (objective 1: within 50 of a policeman), north up the dirt road (road 5) to the
   # script's "road" point (4235, 48490), which opens the fence (objective 2) and sends Taurus west to Tatum; then the
-  # player's car escorts him - the original's follow driver on Taurus, its attack driver on any policeman within 80 -
-  # and from 420 s the gunner on the keys finishes the policemen left near the lure point (objective 3 wants none
-  # within 1000 of Taurus or the player once he is in Tatum)
+  # gunner on the keys at the policemen who come (objective 3 wants none within 1000 of Taurus or the player once he
+  # is in Tatum)
   V="4900:47718:25 4700:47718:25 4500:47717:25 4300:47716:25 4100:47716:20 3990:47716:12 3950:47740:10 3936:47790:15"
   V="$V 3945:47895:20 3962:47942:20 3970:48044:20 3973:48146:20 3984:48247:20 4002:48294:20 4074:48368:20 4158:48433:20"
   V="$V 4243:48497:15"
-  A=""
-  for e in cop1 cop2 cop3 cop4 cop5 cop6 cop7; do A="$A -attack $e@113~80"; done
-  echo "t10:"; $SIM "$DIR" t10 1500 -release 12 113 -via "$V" -chase taurus@113 $A \
-    -stage "at 420; keys; aimat cop1,cop2,cop3,cop4,cop5,cop6,cop7 40; aimfire 12" | show
+  # land: with the routes the escort (the follow / attack drivers from 113 s) stayed by the fence while Taurus drove
+  # on alone, and cop2 ended up shut in among the walls north of it where the gunner from 420 s could not reach it
+  # (objective 3 never came); instead the keys' gunner takes the policemen on from the end of the drive, at 20,
+  # leading its marks (-aimlead 175)
+  echo "t10:"; $SIM "$DIR" t10 1500 -release 12 3000 -via "$V" -aimat "cop1,cop2,cop3,cop4,cop5,cop6,cop7" 20 -aimfire 12 \
+    -aimlead 175 | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t11 ]; then
@@ -65,13 +66,13 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t11 ]; then
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t09 ]; then
-  # NOT WON. Calisto flees along "fleepath" and must be disabled (any damaged component: health below 32), not killed,
-  # and kept within 450. The keys follow his track (-pursue) and hold fire once he is disabled (-holdfire 32), but his
-  # rear 7.62mm (20 shots a second) wins the exchange from behind, and the gas launcher's stream - the weapon that
-  # reaches components past the armour - stays two points long at 20 - 30 frames a second (KNOWN_ISSUES), so it never
-  # touches him. Closest so far (-release 0 9999 -pursue calisto 45 50 -aimfire 12, no -holdfire): his rear wheel went at
-  # 73 s and the burst after killed him (a component already gone, 0x42bf90's roll).
-  echo "t09 (not won):"; $SIM "$DIR" t09 600 -stage "at 0; keys; via 1257:49020:30 1257:48960:20 1245:48925:15 1215:48900:18 1190:48860:22 1183:48820:25; pursue calisto 48 30; aimfire 12; holdfire 32" | show
+  # Calisto flees along "fleepath" and must be disabled (any damaged component: health below 32 - 0x40af00 compares
+  # with its third argument, which the port did not read before t0913), not killed, and kept within 450. The
+  # Piranha's gas launcher faces backwards (its hardpoint at z -2.34) and its stream reaches 2 - 3 points at 30
+  # frames a second (0x46d090 / 0x46d300, per drawn frame in the original too), so the keys overtake him and keep 6
+  # ahead along his heading (-pursue with a negative gap), the flame held while he is behind within 0.4 rad and 12;
+  # one burn (1 point of type 4, past the armour, 0x42bac0) damages a component; he sits and 2 s later it is won
+  echo "t09:"; $SIM "$DIR" t09 600 -stage "at 0; keys; via 1257:49020:30 1257:48960:20 1245:48925:15 1215:48900:18 1190:48860:22 1183:48820:25; pursue calisto 60 -6; aimfire 2; aimrange 12; aimcone 0.4; holdfire 32" | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t12 ]; then
@@ -84,12 +85,17 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t12 ]; then
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t13 ]; then
-  # NOT WON. Ten raiders must die (objective 1 at seven, then two "kamikaze" cars that the script blows up at the
-  # truck stop, then ENEMY7). The stages below kill six (ENEMY10, ENEMY1 at the start, ENEMY4 - 6 at the truck stop
-  # with the scripted gunner leading its marks, -aimlead 175) and then run out of armour or ammunition.
+  # Ten raiders must die (objective 1 at seven, then the two "kamikaze" cars, which start then and which the script
+  # blows up at "nukeme", then ENEMY7, which starts at the ninth death and goes for the truck stop until its health is
+  # under 50 - 0x40af00's third argument, t0913 - then for the player). The gunner leads its marks (-aimlead 175) and
+  # fires only while a shot would meet the mark's box (-aimtest) and with no structure in the line (-aimclear):
+  # ENEMY10 and ENEMY1 at the start, ENEMY2 and ENEMY3 (they start when the player is within 50 of "dirt"), ENEMY4 - 6
+  # at the truck stop, then it waits 250 from ENEMY7's hiding place, facing it, for it to start
   R="via 5235:46948:12 5250:46860:10 5270:46780:10 5279:46700:8 5279:46620:8 5279:46540:8 5260:46470:10 5240:46400:10"
   R="$R 5209:46300:12 5205:46220:15 5214:46088:15 5244:45936:15 5282:45784:15 5320:45636:15 5357:45483:15 5368:45433:12"
   R="$R 5383:45331:10 5385:45260:6"
-  echo "t13 (not won):"; $SIM "$DIR" t13 1500 -aimlead 175 -stage "at 15; keys; aimat ENEMY10,ENEMY1 30; aimfire 12" \
-    -stage "dead ENEMY10,ENEMY1; $R; aimat ENEMY4,ENEMY5,ENEMY6 30; aimfire 12" | grep -E "destroyed|mission (over|FAILED)" || true
+  echo "t13:"; $SIM "$DIR" t13 1800 -aimlead 175 -aimclear -aimtest -stage "at 15; keys; aimat ENEMY10,ENEMY1 30; aimfire 12" \
+    -stage "dead ENEMY10,ENEMY1; via 5235:46948:12 5250:46860:10 5240:46780:10 5225:46700:8 5225:46615:8; aimat ENEMY2,ENEMY3 30; aimfire 12" \
+    -stage "dead ENEMY2,ENEMY3; $R; aimat ENEMY4,ENEMY5,ENEMY6 30; aimfire 12" \
+    -stage "dead ENEMY4,ENEMY5,ENEMY6; aimat ENEMY7 250; aimfire 12" -stage "dead enemy8,enemy9; aimat ENEMY7 40; aimfire 12" | show
 fi

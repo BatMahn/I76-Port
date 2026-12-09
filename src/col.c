@@ -414,6 +414,27 @@ int col_shot_part(game *g, int ent, int k, const float p[3], const float v[3], f
     return 2;
 }
 
+/* t0913: 0x413570's test of one part against the line p + v t (t 0 .. dt), with 0x476610's growth (3 there) and
+ * faces off (its last argument 0): kind 0x1000 never; 0x4000 / 0x5000 the sphere (radius, x 0.75 for 0x5000, + grow)
+ * is the hit (1); else the sphere grown passes the part on to its box grown by the same (2); 0 a miss, -1 no part */
+int col_line_part(const game *g, int ent, int k, const float p[3], const float v[3], float dt, float grow)
+{
+    const game_entity *s = &g->ent[ent];
+    scene_part pt;
+    if (scene_object_piece(g->scn, s->scene_id, k, &pt) || pt.cls == 81) return -1;
+    uint32_t kind = part_kind(s->def->cls, &pt);
+    if (kind == 0x1000) return -1;
+    float c[3], d[3], l2 = 0, dot = 0, t = dt;
+    for (int i = 0; i < 3; i++) c[i] = pt.pos[i] + pt.r[i] * pt.centre[0] + pt.u[i] * pt.centre[1] + pt.f[i] * pt.centre[2];
+    for (int i = 0; i < 3; i++) { d[i] = c[i] - p[i]; l2 += v[i] * v[i]; dot += d[i] * v[i]; }
+    if (!(l2 < 0.0001f) && !(dot / l2 > dt)) t = dot / l2;
+    if (!(t > 0)) t = 0;
+    for (int i = 0; i < 3; i++) d[i] -= t * v[i];
+    float rad = pt.radius * (kind == 0x5000 ? 0.75f : 1.0f) + grow;
+    if (rad * rad < d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) return 0;
+    return kind == 0x4000 || kind == 0x5000 ? 1 : 2;
+}
+
 int game_collide(game *g, float dt)
 {
     static body cars[256], fixed;        /* 256: the original's limit on objects */

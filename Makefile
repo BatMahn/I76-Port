@@ -24,8 +24,8 @@ else
 endif
 
 CORE = src/i76fs.c src/bwd2.c src/geo.c src/tex.c src/defs.c src/msn.c src/fsm.c src/bookmark.c
-DRAW = src/swr.c src/scene.c src/light.c src/bucket.c src/shadow.c src/facetree.c
-GAME = src/game.c src/ai.c src/ai_combat.c src/col.c src/dyn.c src/fnt.c src/snd.c src/combat.c src/ground.c src/hud.c src/sfx.c src/wreck.c src/proj.c src/wgroup.c src/input.c src/fx.c src/light_game.c src/turret.c src/dash.c src/missions.c src/music.c src/vsnd.c src/radar.c src/debris.c src/flame.c src/hands.c src/melee.c src/sact.c src/handgun.c src/special.c src/radarcam.c src/stab.c
+DRAW = src/swr.c src/scene.c src/light.c src/bucket.c src/shadow.c src/facetree.c src/scatter.c
+GAME = src/game.c src/ai.c src/route.c src/ai_combat.c src/ai_aim.c src/col.c src/dyn.c src/fnt.c src/snd.c src/combat.c src/ground.c src/hud.c src/sfx.c src/wreck.c src/proj.c src/wgroup.c src/input.c src/fx.c src/light_game.c src/turret.c src/dash.c src/missions.c src/music.c src/vsnd.c src/radar.c src/debris.c src/flame.c src/hands.c src/melee.c src/sact.c src/handgun.c src/special.c src/radarcam.c src/stab.c src/heli.c
 HDRS = $(wildcard src/*.h)
 
 all: build/i76tool$(EXE) build/i76shot$(EXE) build/i76sim$(EXE)
@@ -48,6 +48,16 @@ build/projtest$(EXE): tools/projtest.c $(CORE) $(DRAW) $(GAME) $(HDRS)
 	$(CC) $(CFLAGS) -o $@ tools/projtest.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
 
 	@mkdir -p build
+
+# route.c's test bench (not built by "all"): build/routetest <gamedir> <mission> <x> <z> <yaw> <path> <speed> <seconds>
+build/routetest$(EXE): tools/routetest.c $(CORE) $(DRAW) $(GAME) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ tools/routetest.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
+
+# the timing bench (not built by "all"): tools/i76sim.c with its drawing and ticks timed (tools/perfbench.c)
+build/perfbench$(EXE): tools/perfbench.c tools/i76sim.c src/shell.c $(CORE) $(DRAW) $(GAME) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -pthread -o $@ tools/perfbench.c src/shell.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
 
 # input.c's test bench (not built by "all"): build/inputtest ../../iso/*.MAP ../../iso/*.DEF; build/inputtest -check <gamedir>
 build/inputtest$(EXE): tools/inputtest.c $(CORE) $(DRAW) $(GAME) $(HDRS)

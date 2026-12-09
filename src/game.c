@@ -1,7 +1,9 @@
 #include "game.h"
+#include "route.h"
 #include "missions.h"
 #include "light.h"
 #include "ai_combat.h"
+#include "ai_aim.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -19,6 +21,7 @@
 #include "sact.h"
 #include "special.h"
 #include "melee.h"
+#include "heli.h"
 
 static void logf_(game *g, const char *fmt, ...)
 {
@@ -81,16 +84,43 @@ void game_dyn_world(game *g, dyn_world *w)
     w->terrain = world_terrain;
 }
 
+/* 0x429c70's steps (routes3): 0x451210(+0x444, 0.05) at the car's set-up (0x4294e0) keeps 1 / 0.05 = 20; each frame
+ * 0x451250 makes n = ftol(20 x dt) + 1 steps (at most 20) of dt x (1 / n) (0x55f748: 1 / n, filled by 0x450e90), and
+ * 0x4512d0 hands them out. So a frame of 1/30 s is one step and a frame of 0.05 s is two of 0.025 - not one piece of
+ * at most 0.05 and the rest */
+static int game_steps(float dt)
+{
+    int n = (int)(20.0f * dt) + 1;                 /* 0x45125d: ftol truncates */
+    return n > 20 ? 20 : n;
+}
+
+static float game_step_len(float dt, int n) { return (1.0f / (float)n) * dt; }
+
+/* testing: the player's car's driver (the harness's -chase / -goto). The original runs every driver from the script
+ * in 0x409020, after all the cars' steps (0x425a20 at 0x402333, 0x409020 at 0x402359); the port ran this one before
+ * its own step until routes3 */
+static void pilot_order(game *g)
+{
+    game_entity *e = &g->ent[g->player];
+    if (!e->ai) return;
+    e->ai->off_x = 0;
+    e->ai->off_z = g->autopilot_gap;
+    if (g->autopilot_path >= 0) {
+        /* testing: or told to drive a path, as the script's goto does (case 4 of 0x40d0d0) */
+        e->ai->want_path = g->autopilot_path;
+        e->ai->speed = g->autopilot_speed;
+        ai_order(g, g->player, -1, AI_GOTO);
+    } else {
+        ai_order(g, g->player, g->autopilot, g->autopilot_attack ? AI_ATTACK : AI_FOLLOW);
+    }
+}
+
 /* a computer-driven car's frame: its driver has already set the controls (ai.c, from the script's orders) */
 static void car_step(game *g, game_entity *e, float dt)
 {
     dyn_car *c = &e->car;
     dyn_world w = { g, world_ground, world_surface, world_terrain };
-    for (float left = dt; left > 1e-6f;) {
-        float step = left > GAME_STEP_MAX ? GAME_STEP_MAX : left;
-        left -= step;
-        dyn_step(c, &w, step, dt);
-    }
+    for (int n = game_steps(dt), k = 0; k < n; k++) dyn_step(c, &w, game_step_len(dt, n), dt);   /* 0x429c70 */
     car_sync(e);
     if (c->hit) sfx_play(g, "vtcoll.wav", (int)(e - g->ent));   /* 0x472890 */
     if (c->hit) combat_ground_hit(g, (int)(e - g->ent));   /* 0x472890 -> 0x45d7c0 */
@@ -482,7 +512,12 @@ static void car_setup(game *g, game_entity *e, int player)
     uint8_t *d = i76fs_read(g->fs, file, &len), *d2 = NULL;
     if (d && !vcf_load(d, len, &vcf) && (d2 = i76fs_read(g->fs, vcf.vdf, &l2)) != NULL && !vdf_load(d2, l2, &vdf)) {
         /* the front pair is WLOC's slots 0 and 1, the rear pair 4 and 5; left is -x */
-        if (vdf.nwheel >= 6 && vdf.wheel[0].used && vdf.wheel[1].used && vdf.wheel[4].used && vdf.wheel[5].used) {
+        int sane = 1;   /* sweep: a damaged WLOC / COLP / VDFC (NaN or absurd numbers) is not used: the physics would go NaN */
+        for (int i = 0; i < 6; i++) for (int k = 0; k < 3; k++) sane &= fabsf(vdf.wheel[i].pos[k]) < 100.0f;
+        for (int k = 0; k < 12; k++) if (vdf.has_colp && !(fabsf(vdf.colp[k]) < 1000.0f)) vdf.has_colp = 0;
+        if (!(vdf.drag < 1.0f)) vdf.drag = 0;
+        if (!(vdf.mass < 1e6f)) vdf.mass = 0;
+        if (sane && vdf.nwheel >= 6 && vdf.wheel[0].used && vdf.wheel[1].used && vdf.wheel[4].used && vdf.wheel[5].used) {
             for (int i = 0; i < 2; i++) {
                 memcpy(vdf.wheel[i].pos[0] < 0 ? fl : fr, vdf.wheel[i].pos, sizeof fl);
                 memcpy(vdf.wheel[4 + i].pos[0] < 0 ? rl : rr, vdf.wheel[4 + i].pos, sizeof rl);
@@ -504,6 +539,9 @@ static void car_setup(game *g, game_entity *e, int player)
     }
     free(d);
     free(d2);
+    if (!(mass > 0 && mass < 1e6f)) mass = 1000.0f;      /* sweep: a damaged COMPNENT.CDF's weights or values (NaN, inf) */
+    if (!(fabsf(power) < 1e9f)) power = 150000.0f;
+    if (!(fabsf(susp) < 1e9f)) susp = 1.0f;
     dyn_init(&e->car, mass, power, susp, drag, fl, fr, rl, rr);
     if (have_colp) dyn_outline(&e->car, colp);
     dyn_car *c = &e->car;
@@ -573,7 +611,15 @@ game *game_new_car(i76fs *fs, const char *mission, const char *car, char *err, s
         if (e->vehicle && (o->flags & 0x10) && g->player < 0) g->player = g->nent - 1;
     }
     melee_new(g);                /* melee.c: a melee map's cars at its spawn points (0x401290, 0x407070) */
+    if (g->melee && g->player < 0) {
+        /* sweep: the player's melee car not made (0x462b90's "cannot load vehicle" goes to 0x402c80, an empty
+         * function: the original plays on without it) - the port refuses the mission with the message instead */
+        snprintf(err, errn, "%s: %s", mission, g->nlog ? g->log[g->nlog - 1] : "the player's car cannot be made");
+        game_free(g);
+        return NULL;
+    }
     g->ground = ground_new(g);   /* 0x469c10 -> 0x477200: the drivable structure surfaces, before any car is placed */
+    g->ai.net = route_net_new(g);   /* route.c: road pieces (0x4909e0) and bridge links (0x408cf0 -> 0x4109b0) */
     for (int i = 0; i < g->nent; i++)
     {
         if (g->ent[i].scene_id >= 0)
@@ -583,6 +629,14 @@ game *game_new_car(i76fs *fs, const char *mission, const char *car, char *err, s
             g->ent[i].ai = ai_car_new();
             ai_car_ready(g, i);
         }
+    }
+    if (g->player >= 0 && !g->ent[g->player].has_car) {
+        /* sweep: the player's car whose model would not load (a damaged or missing .VCF / .VDF / .GEO) has no car
+         * record - the mission is refused with a message rather than played with an empty one (its NaN place) */
+        snprintf(err, errn, "%s: the player's car (%s.vcf) cannot be loaded - its files are missing or damaged", mission,
+                 g->ent[g->player].def->name);
+        game_free(g);
+        return NULL;
     }
     for (int i = 0; i < g->msn->fsm.nentity; i++) {
         g->script_ent[i] = -1;
@@ -599,6 +653,7 @@ game *game_new_car(i76fs *fs, const char *mission, const char *car, char *err, s
     g->debris = debris_new(g);                     /* debris.c */
     g->sfx = sfx_new();
     g->sact = sact_new(g);                         /* sact.c: the gates (0x4330e0, 0x432b90) */
+    heli_new(g);                                   /* heli.c: sets g->heli (class 9: 0x431390, 0x4313f0) */
     g->script = fsm_start(&g->msn->fsm, world_action, g);
     if (!g->script) { snprintf(err, errn, "out of memory"); game_free(g); return NULL; }
     return g;
@@ -616,6 +671,7 @@ void game_free(game *g)
     radar_free(g->radar);
     special_free(g->special);
     sact_free(g->sact);
+    heli_free(g->heli);
     melee_free(g->melee);
     for (int i = 0; i < g->nent; i++) free(g->ent[i].ai);
     ai_world_free(&g->ai);
@@ -648,21 +704,13 @@ void game_tick(game *g, const game_input *in, float dt)
     if (dt > 0.25f) dt = 0.25f;
     g->ai.dt = dt;
     g->collisions += game_collide(g, dt);      /* 0x469db0: first in the frame (0x401290), before the keys and the steps */
-    if (g->player >= 0 && (g->autopilot >= 0 || g->autopilot_path >= 0) && !g->cine && g->time > 1.0) {
-        /* testing: the player's car is handed to a driver told to follow, twelve units behind */
+    int pilot = g->player >= 0 && (g->autopilot >= 0 || g->autopilot_path >= 0) && !g->cine && g->time > 1.0;
+    if (pilot) {
+        /* testing: the player's car is handed to a driver told to follow, twelve units behind; its driver runs with
+         * the others after the steps (pilot_order, routes3) */
         game_entity *e = &g->ent[g->player];
         if (e->ai) {
             e->car.flags |= DYN_ENGINE_ON;
-            e->ai->off_x = 0;
-            e->ai->off_z = g->autopilot_gap;
-            if (g->autopilot_path >= 0) {
-                /* testing: or told to drive a path, as the script's goto does (case 4 of 0x40d0d0) */
-                e->ai->want_path = g->autopilot_path;
-                e->ai->speed = g->autopilot_speed;
-                ai_order(g, g->player, -1, AI_GOTO);
-            } else {
-                ai_order(g, g->player, g->autopilot, g->autopilot_attack ? AI_ATTACK : AI_FOLLOW);
-            }
             car_step(g, e, dt);
         }
     } else if (g->player >= 0) {
@@ -694,22 +742,20 @@ void game_tick(game *g, const game_input *in, float dt)
                 c->mode = c->direction < 0 ? DYN_MODE_REVERSE : DYN_MODE_DRIVE;   /* 0x42d500 */
             }
         }
-        /* 0x429c70: the frame's time in pieces of at most 0.05 s */
-        for (float left = dt; left > 1e-6f;) {
-            float step = left > GAME_STEP_MAX ? GAME_STEP_MAX : left;
-            left -= step;
-            dyn_step(c, &w, step, dt);
-        }
+        /* 0x429c70: the frame's time in equal pieces of under 0.05 s */
+        for (int n = game_steps(dt), k = 0; k < n; k++) dyn_step(c, &w, game_step_len(dt, n), dt);
         car_sync(e);
         /* 0x472890 plays "vtcoll.wav" at the car that hit the ground hard */
         if (c->hit) { sfx_play(g, "vtcoll.wav", g->player); combat_ground_hit(g, g->player); c->hit = 0; logf_(g, "hit the terrain"); }
         if (e->scene_id >= 0) scene_move(g->scn, e->scene_id, e->right, e->up, e->fwd, e->pos);
     }
     for (int i = 0; i < g->nent; i++)
-        if (i != g->player && g->ent[i].has_car && g->ent[i].ai && (g->ent[i].ai->depth >= 0 || sact_driven(g, i))) car_step(g, &g->ent[i], dt);
+        if (i != g->player && g->ent[i].has_car && g->ent[i].ai && g->ent[i].def->cls != 9 && (g->ent[i].ai->depth >= 0 || sact_driven(g, i))) car_step(g, &g->ent[i], dt);
+    heli_tick(g, dt);                              /* heli.c: class 9's frame (0x4314a0), not the car's */
     wreck_tick(g, dt);                             /* wreck.c: falls, surface wear, flying signs */
     sact_tick(g, dt);                              /* sact.c: the moving gates (0x432c70) */
     radar_tick(g, dt);                             /* radar.c: 0x4202d0, the contacts and the target the turrets turn to */
+    aia_radar_tick(g);                             /* ai_aim.c: 0x420170, the other cars' radar targets */
     combat_tick(g, in->fire | wgroup_tick(g, in), dt);   /* 0x455d90 (wgroup.c: the groups), 0x4597a0: weapons and projectiles */
     fx_tick(g, dt);                                /* 0x47e9a0: the effects' frames; 0x46e360: the smoke */
     debris_tick(g, dt);                            /* debris.c: wrecks' tails (0x42b830), flying pieces, flashes */
@@ -718,6 +764,7 @@ void game_tick(game *g, const game_input *in, float dt)
     ai_frame_begin(g);                         /* 0x409020: the cars' reach, before the script's orders */
     /* the script: every machine once per frame (how often the original runs them is not traced yet) */
     for (int m = 0; m < fsm_machines(g->script); m++) fsm_run_machine(g->script, m);
+    if (pilot) pilot_order(g);                 /* testing: the player's car's driver, where 0x409020 runs the drivers */
     melee_frame(g);                            /* melee.c: 0x409020 runs 0x408e20 instead of the script in a melee */
     ai_frame_end(g);
     sfx_frame(g, dt);                              /* 0x466b70: the placed sounds, engines among them */

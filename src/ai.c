@@ -7,6 +7,8 @@
 
 #include "ai_combat.h"
 #include "game.h"
+#include "heli.h"
+#include "route.h"
 
 #define PI_F  3.14159265f
 #define TAU_F 6.28318531f
@@ -59,6 +61,8 @@ void ai_world_init(ai_world *w)
 
 void ai_world_free(ai_world *w)
 {
+    route_net_free(w->net);
+    w->net = NULL;
     free(w->search);
     w->search = NULL;
 }
@@ -104,6 +108,7 @@ void ai_car_ready(game *g, int ent)
     /* 0x409be0: the speed at which speed^2 x turn reaches the tyres' flat-ground hold (grip x 7.84) */
     game_entity *e = &g->ent[ent];
     if (!e->ai || !e->has_car) return;
+    if (e->def->cls == 9) { e->ai->avoid = 0; return; }   /* 0x4085b2: no look ahead, no 0x409be0 (heli.c) */
     float hold = dyn_grip_sum(&e->car) * 7.84f;
     e->ai->cruise = hold < 0 || e->car.turn <= 0 ? 1.0f : sqrtf(hold / e->car.turn);
 }
@@ -151,6 +156,7 @@ static void ai_speed(game *g, game_entity *e, float want)
     const ai_car *a = e->ai;
     dyn_world w;
     dyn_surface s = { 1.9f, 0.03f };
+    if (e->def->cls == 9) { heli_speed(g, (int)(e - g->ent), want); return; }   /* 0x409cdf (heli.c) */
     game_dyn_world(g, &w);
     float acc = (1.0f / g->ai.dt) * (want - c->speed), res = 0, thr;
     if (acc >= 0) acc *= a->throttle_skill;
@@ -188,6 +194,7 @@ static void ai_steer(game *g, game_entity *e, float heading)
 {
     dyn_car *c = &e->car;
     dyn_world w;
+    if (e->def->cls == 9) { heli_steer(g, (int)(e - g->ent), heading); return; }   /* 0x40a13d -> 0x409fe0 (heli.c) */
     game_dyn_world(g, &w);
     float dt = g->ai.dt;
     if (c->flags & DYN_AIRBORNE) { c->steer = 0; return; }
@@ -253,6 +260,8 @@ static void forward_enter(game *g, int ei, int ti)
     ai_selector(e, DYN_MODE_DRIVE);
 }
 
+static float cruise_of(const game_entity *e);
+
 static void follow_run(game *g, int ei, int ti)
 {
     game_entity *e = &g->ent[ei];
@@ -280,7 +289,7 @@ static void follow_run(game *g, int ei, int ti)
             float v = (dist - 1.0f) * 0.3f;
             ai_speed(g, e, v > 0 ? v : 0);
         } else {
-            ai_speed(g, e, a->cruise);
+            ai_speed(g, e, cruise_of(e));     /* 0x409c90 (10 for class 9) */
         }
         return;
     }
@@ -317,10 +326,10 @@ static void follow_run(game *g, int ei, int ti)
             dotp += dv[i] * gap[i];
         }
         r = fabsf(len2) < 0.01f ? 1e7f : dotp / len2;
-        ai_speed(g, e, r > 0 ? t_speed - 5.0f : a->cruise);
+        ai_speed(g, e, r > 0 ? t_speed - 5.0f : cruise_of(e));   /* 0x41a540: 0x409c90 */
         return;
     }
-    ai_speed(g, e, a->cruise);
+    ai_speed(g, e, cruise_of(e));     /* 0x409c90 (10 for class 9) */
 }
 
 /* the path being driven: the script's, or the driver's own one-point path (row 20) */
@@ -384,15 +393,22 @@ static void open_add(struct ai_search *s, node *n)
     if (!n->open) { n->open = 1; s->nopen++; }
 }
 
-/* 0x4126b0: the eight cells around one. The ninth - a link out of this cell, from the table 0x4100a0 builds - is
- * not rebuilt */
-static int expand(struct ai_search *s, node *n)
+/* 0x4126b0: the eight cells around one, and a ninth when a link (route.c, 0x4100a0's table) leaves this cell */
+static int expand(const game *gm, struct ai_search *s, node *n)
 {
     static const int dx[8] = { -10, 0, 10, -10, 10, -10, 0, 10 }, dz[8] = { -10, -10, -10, 0, 0, 10, 10, 10 };
     double g = n->step + n->g;
     for (int i = 0; i < 8; i++) {
         n->child[i] = node_new(s, n->x + dx[i], n->z + dz[i], g, n);
         if (!n->child[i]) return 0;
+    }
+    int x2, z2;
+    if (route_link(gm, n->x, n->z, &x2, &z2)) {
+        n->link = 1;
+        n->child[8] = node_new(s, x2, z2, g, n);
+        if (!n->child[8]) return 0;
+        n->count = 9;
+        return 1;
     }
     n->link = 0;
     n->count = 8;
@@ -459,66 +475,12 @@ static void improve(struct ai_search *s, node *e, node *p, int depth)
 
 /* ---- a found route, tidied (0x412420) ---- */
 
-typedef struct { float x, z, flag; } rpt;      /* flag: 0 open ground, 1 road, 2 link - as the original keeps them */
+typedef route_pt rpt;      /* flag: 0 open ground, 1 road, 2 link - as the original keeps them */
 
-/* 0x490f80: the road cross-section whose right-hand edge point is nearest. (The original first picks the few road
- * pieces with the nearest centres and looks only in those; the port looks at every road) */
-static int road_nearest(const msn_mission *m, float x, float z, int *index)
+/* 0x490f80 (route.c): the RSEG of the nearest road point, -1 none. index: the point's place in its piece */
+static int road_nearest(const game *g, float x, float z, int *index)
 {
-    int best = -1;
-    double least = 1e30;
-    for (int r = 0; r < m->nroad; r++) {
-        const msn_road *road = &m->road[r];
-        for (int i = 0; i < road->npoints; i++) {
-            double dx = road->pts[i * 6 + 3] - x, dz = road->pts[i * 6 + 5] - z, d = dx * dx + dz * dz;
-            if (d <= least) { least = d; best = r; *index = i; }
-        }
-    }
-    return best;
-}
-
-/* 0x410b20: where a car drives at a cross-section - 2.45 in from the right-hand edge going up the road's points,
- * 2.45 in from the left-hand edge going down them */
-static void road_lane(const msn_road *road, int i, int up, float *x, float *z)
-{
-    const float *p = road->pts + i * 6 + (up ? 3 : 0);
-    float dx, dz, a, b;
-    int flip;
-    if (up) { flip = !(i < road->npoints - 1); dx = p[flip ? -6 : 6] - p[0]; dz = p[flip ? -4 : 8] - p[2]; }
-    else { flip = !(i > 0); dx = p[flip ? 6 : -6] - p[0]; dz = p[flip ? 8 : -4] - p[2]; }
-    float l2 = dx * dx + dz * dz;
-    if (l2 < 0.0001f) {
-        a = 1.0f; b = 0;
-    } else {
-        float inv = 1.0f / sqrtf(l2);
-        a = flip ? -(dx * inv) : dx * inv;
-        b = flip ? inv * dz : -(inv * dz);
-    }
-    *x = b * 2.45f + p[0];
-    *z = a * 2.45f + p[2];
-}
-
-/* 0x411310 for a road that is not a loop: the lane points from one cross-section to another (0x41ac40 steps over
- * cross-sections that repeat a position). The original also weighs going round a closed road the other way
- * (0x4110f0, 0x4111a0, 0x411220): not rebuilt */
-static void road_walk(const msn_road *road, int from, int to, rpt *out, int *n)
-{
-    int dir = to > from ? 1 : -1, i = from;
-    for (;;) {
-        if (*n >= AI_ROUTE - 1) return;
-        road_lane(road, i, dir == 1, &out[*n].x, &out[*n].z);
-        out[(*n)++].flag = 1.0f;
-        if (i == to) return;
-        const float *here = road->pts + i * 6 + 3, *end = road->pts + to * 6 + 3;
-        if ((here[0] - end[0]) * (here[0] - end[0]) + (here[1] - end[1]) * (here[1] - end[1]) + (here[2] - end[2]) * (here[2] - end[2]) < 0.001f) return;
-        int k = i;
-        do {
-            k += dir;
-            if (k < 0 || k >= road->npoints) return;
-        } while ((road->pts[k * 6 + 3] - here[0]) * (road->pts[k * 6 + 3] - here[0]) + (road->pts[k * 6 + 4] - here[1]) * (road->pts[k * 6 + 4] - here[1]) +
-                 (road->pts[k * 6 + 5] - here[2]) * (road->pts[k * 6 + 5] - here[2]) <= 0.001f);
-        i = k;
-    }
+    return route_piece_road(g, route_nearest(g, x, z, index));
 }
 
 /* the eight directions as 0x412030 numbers them, and which may follow which (0x410a00 - row 2 is the original's) */
@@ -566,7 +528,7 @@ static int tidy_roads(const game *g, const rpt *in, int n, rpt *out)
     static int road_of[AI_ROUTE];
     int nout = 0, i = 0, idx;
     for (int k = 0; k < n; k++) road_of[k] = -2;
-#define ROAD_OF(k) (road_of[k] != -2 ? road_of[k] : (road_of[k] = road_nearest(g->msn, in[k].x, in[k].z, &idx)))
+#define ROAD_OF(k) (road_of[k] != -2 ? road_of[k] : (road_of[k] = road_nearest(g, in[k].x, in[k].z, &idx)))
     while (i < n) {
         out[nout++] = in[i];
         if (!(in[i].flag == 1.0f && i < n - 1) || in[i + 1].flag != 1.0f) { i++; continue; }
@@ -599,13 +561,14 @@ static int tidy_lanes(const game *g, const rpt *in, int n, rpt *out)
             out[nout] = in[i];
             out[nout++].flag = 1.0f;
         } else {
-            int ia = 0, ib = 0, a = road_nearest(g->msn, in[i].x, in[i].z, &ia), b = road_nearest(g->msn, in[i + 1].x, in[i + 1].z, &ib);
+            int ia = 0, ib = 0, pa = route_nearest(g, in[i].x, in[i].z, &ia), pb = route_nearest(g, in[i + 1].x, in[i + 1].z, &ib);
+            int a = route_piece_road(g, pa), b = route_piece_road(g, pb);
             if (a < 0 || a != b) {
                 out[nout] = in[i];
                 out[nout++].flag = 1.0f;
             } else {
                 i++;
-                road_walk(&g->msn->road[a], ia, ib, out, &nout);
+                route_walk(g, pa, ia, pb, ib, out, &nout, AI_ROUTE - 1);   /* 0x411310 */
             }
         }
         if (nout >= AI_ROUTE - 2) break;
@@ -615,8 +578,8 @@ static int tidy_lanes(const game *g, const rpt *in, int n, rpt *out)
 }
 
 /* 0x412420: the found chain, goal back to start (0x411850: a point wherever the direction or the road flag
- * changes), turned round, tidied by the passes above, and stored as the car's route (0x411fb0). The original's
- * last pass (0x411a20) only works on links, which the port's search does not produce */
+ * changes), turned round, tidied by the passes above and the links' (0x411a20, route.c), and stored as the car's
+ * route (0x411fb0). 0x412420 runs the passes on every chain of three cells or more */
 static void route_build(const game *g, ai_car *a, const node *last)
 {
     static rpt p[AI_ROUTE], q[AI_ROUTE];
@@ -642,11 +605,11 @@ static void route_build(const game *g, ai_car *a, const node *last)
     q[n].z = (float)it->z;
     q[n++].flag = it->link ? 2.0f : it->road ? 1.0f : 0;
     for (int i = 0; i < n; i++) p[i] = q[n - 1 - i];
-    if (n > 2) {
+    if (last->parent && last->parent->parent) {
         n = tidy_open(g, p, n, q);
         n = tidy_roads(g, q, n, p);
         n = tidy_lanes(g, p, n, q);
-        memcpy(p, q, sizeof p[0] * (size_t)n);
+        n = route_links_pass(g, q, n, p, AI_ROUTE);
     }
     for (int i = 0; i < n; i++) {
         a->route[i].x = p[i].x;
@@ -656,6 +619,25 @@ static void route_build(const game *g, ai_car *a, const node *last)
     }
     a->nnodes = n;
     a->node = 0;
+}
+
+/* 0x412a00: the start cell and the goal on the same road - the road's lane points between them (0x4116a0) are the
+ * route (0x411fb0) and nothing is searched */
+static int road_shortcut(const game *g, ai_car *a, float x, float z, float gx, float gz)
+{
+    static rpt out[AI_ROUTE];
+    const rpt in[2] = { { x, z, 1.0f }, { gx, gz, 1.0f } };
+    if (!route_shortcut(g, x, z, gx, gz)) return 0;
+    int n = tidy_lanes(g, in, 2, out);
+    for (int i = 0; i < n; i++) {
+        a->route[i].x = out[i].x;
+        a->route[i].z = out[i].z;
+        a->route[i].road = out[i].flag == 1.0f;
+        a->route[i].link = out[i].flag == 2.0f;
+    }
+    a->nnodes = n;
+    a->node = 0;
+    return 1;
 }
 
 static int round10(double v)
@@ -676,14 +658,14 @@ static int route_search(game *g, game_entity *e)
     int count = 0, failed = 0;
     if (!s) return 0;
     if (!s->started) {
-        /* (0x412a00, the shortcut taken when the car and the goal sit on the same road, is not rebuilt) */
+        if (road_shortcut(g, a, (float)round10(e->car.pos[0]), (float)round10(e->car.pos[2]), gx, gz)) return 0;
         search_reset(s);
         s->started = 1;
         a->searching = 1;
         cur = node_new(s, round10(e->car.pos[0]), round10(e->car.pos[2]), 0, NULL);
         int surf = msn_surface(g->msn, (float)cur->x, (float)cur->z);
         cur->road = surf >= 2 && surf <= 4;
-        expand(s, cur);
+        expand(g, s, cur);
         for (int i = 0; i < cur->count; i++) {
             node *n = cur->child[i];
             n->g = cur->step + cur->g;
@@ -698,7 +680,7 @@ static int route_search(game *g, game_entity *e)
     while (s->nopen > 0) {
         double ddx = (double)cur->x - gx, ddz = (double)cur->z - gz;
         if (ddx * ddx + ddz * ddz < 121.0 || count >= EXPAND_PER_FRAME) break;
-        if (!expand(s, cur)) { failed = 1; break; }
+        if (!expand(g, s, cur)) { failed = 1; break; }
         for (int i = 0; i < cur->count; i++) {
             node *n = cur->child[i], **slot;
             n->g = cur->step + cur->g;
@@ -769,7 +751,7 @@ static void goto_run(game *g, int ei, int ti)
     if (w->owner < 0 ? w->refused < 1 : w->owner == ei) {
         a->reached = 0;
         if (w->owner != ei) search_drop(g, -1);
-        a->state = route_search(g, e);
+        a->state = e->def->cls == 9 ? heli_route(g, ei, path_of(g, a)) : route_search(g, e);   /* 0x41d4ec (heli.c) */
         w->touched = 1;
         w->owner = a->state == 1 ? ei : -1;
     } else {
@@ -855,6 +837,7 @@ static float route_heading(const game_entity *e, int shift, float look)
 {
     const ai_car *a = e->ai;
     float px = (float)e->car.pos[0], pz = (float)e->car.pos[2], fx, fz;
+    if (e->def->cls == 9) look = 24.0f;            /* 0x40f6e3 */
     node_point(a, a->node, shift && a->nnodes > 1, &fx, &fz);
     float dx = fx - px, dz = fz - pz, d2 = dx * dx + dz * dz;
     if (look * look < d2 || a->nnodes - a->node == 1) return atan2f(dx, dz);
@@ -882,7 +865,7 @@ static void goto_follow_run(game *g, int ei, int ti)
     ai_steer(g, e, route_heading(e, 0, 11.0f));
     e->car.direction = 1.0f;
     ai_selector(e, DYN_MODE_DRIVE);
-    ai_speed(g, e, fabsf(e->car.steer) > 0.45f ? a->cruise : a->speed);
+    ai_speed(g, e, e->def->cls != 9 && fabsf(e->car.steer) > 0.45f ? a->cruise : a->speed);   /* 0x41d6aa: class 9 */
 }
 
 static int goto_follow_over(game *g, int ei, int ti)
@@ -924,7 +907,7 @@ static void weave_run(game *g, int ei, int ti, float far_lock, float near_lock, 
     }
     near_target = d2 < 8100.0f && (!race || 0.0f + 20.0f > now);
     ai_steer(g, e, route_heading(e, near_target ? a->weave_side : 0, near_target ? 22.0f : 11.0f));
-    ai_speed(g, e, fabsf(e->car.steer) > (near_target ? near_lock : far_lock) ? a->cruise : a->speed);
+    ai_speed(g, e, e->def->cls != 9 && fabsf(e->car.steer) > (near_target ? near_lock : far_lock) ? a->cruise : a->speed);   /* 0x41d8a2 / 0x41d43b: class 9 */
 }
 
 static void evade_run(game *g, int ei, int ti) { weave_run(g, ei, ti, 0.4f, 0.6f, 0); }
@@ -1027,7 +1010,7 @@ static void back_enter(game *g, int ei, int ti)
     if (c->direction < 0) c->steer = c->steer < 0 ? most * -0.95f : most * 0.95f;
     else c->steer = c->steer < 0 ? most * 0.95f : most * -0.95f;
     if (c->speed > 5.0f) ai_stop(g, e);
-    else ai_speed(g, e, a->cruise);
+    else ai_speed(g, e, cruise_of(e));                                /* 0x417987: 0x409c90 (10 for class 9) */
     if (fabsf(c->direction - 1.0f) < 0.0001f) { c->direction = -1.0f; ai_selector(e, DYN_MODE_REVERSE); }
     else { c->direction = 1.0f; ai_selector(e, DYN_MODE_DRIVE); }
     a->back_until = (float)g->time + 4.0f;
@@ -1055,7 +1038,7 @@ static void back_run(game *g, int ei, int ti)
         c->steer = 0;
     } else {
         c->steer = fabsf(dyn_max_steer(c, &w)) * (a->back_steer > 0 ? -0.95f : 0.95f);
-        ai_speed(g, e, a->cruise);
+        ai_speed(g, e, cruise_of(e));                                 /* 0x418830: 0x409c90 */
     }
 }
 
@@ -1392,9 +1375,11 @@ static int predict(game *g, int ei, float steer, float thr, int *hit, float *kin
     }
     if (cars_ahead(g, ei, P, V, hit, kind, dur, wide, ttc, cars_only)) return 1;
     if (!cars_only) {
-        /* from 0.3 s back along the way: the nose laid on the ground there (n x (f x n)), 50 units a frame */
+        /* from 0.3 below the predicted place along the predicted up row (0x416c25: the matrix 0x473590 hands back at
+         * local +0x60, its second row at +0x6c, x -0.3, plus the position): the nose laid on the ground there
+         * (n x (f x n)), 50 units a frame */
         float q[3], n[3], f[3] = { p.fwd[0], p.fwd[1], p.fwd[2] }, b[3], c[3], sweep[3];
-        for (int k = 0; k < 3; k++) q[k] = V[k] * -0.3f + P[k];
+        for (int k = 0; k < 3; k++) q[k] = p.up[k] * -0.3f + P[k];
         msn_normal(g->msn, q[0], q[2], n);
         b[0] = -(n[1] * f[2] - n[2] * f[1]);
         b[1] = -(n[2] * f[0] - n[0] * f[2]);
@@ -1759,8 +1744,9 @@ typedef struct {
     test_fn pop[4];
 } behaviour;
 
-/* the rows not listed do nothing. Of the pushes that sit on every row - 16 (rolling backwards), 17 (a collision
- * coming) and 18 (no traction: back out) - 17 is not in, nor is 19, which 18 pushes */
+/* the rows not listed do nothing. The pushes that sit on every driving row: 16 (rolling backwards), 17 (a collision
+ * coming) and 18 (no traction: back out); 17 pushes 18 and 18 pushes 19 (rows 16 - 19 re-read against 0x4183a0 -
+ * 0x418d80 for routes2) */
 static const behaviour table[AI_BEHAVIOURS] = {
     /* combat (ai_combat.c): row 6 is what attack runs; 7, 20, 21, 28, 29 are what it pushes */
     [6] = { aic_attack_run, aic_attack_enter, NULL, 7, { { aic_too_many, 28 }, { aic_jammed, 29 }, { aic_far, 20 }, { rolling_back, 16 },
@@ -1864,7 +1850,7 @@ float aic_heading(const game_entity *e) { return heading_of(e); }
 float aic_angle_diff(float a, float b) { return angle_diff(a, b); }
 void  aic_motion(const game_entity *e, float vel[3], float *speed) { motion_of(e, vel, speed); }
 int   aic_rand(game *g) { return ai_rand(&g->ai); }
-int   aic_road_of(const game *g, float x, float z) { int i = 0; return road_nearest(g->msn, x, z, &i); }
+int   aic_road_of(const game *g, float x, float z) { int i = 0; return road_nearest(g, x, z, &i); }
 
 void ai_frame_begin(game *g)
 {

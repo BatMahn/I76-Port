@@ -62,6 +62,8 @@ int sdf_load(const uint8_t *d, size_t len, sdf_def *out)
             bwd2_name(out->name, c->data, 16);
             out->cls = bwd2_u32(c->data + 16);
             bwd2_name(out->xdf, c->data + 44, 13);
+            /* detail: SDFC +0x14, 5 floats - the detail ranges (0x4944e0 -> the loader's +0x3c, 0x423d30 -> world list +0x1c) */
+            for (int k = 0; k < 5; k++) out->lod[k] = bwd2_f32(c->data + 0x14 + 4 * k);
             rc = parts_load(bwd2_find(ch, n, "SGEO", 0), 120, 6, &out->geo);
         }
     }
@@ -84,6 +86,8 @@ int vdf_load(const uint8_t *d, size_t len, vdf_def *out)
             out->mass = c->size >= 52 ? bwd2_f32(c->data + 48) : 0;
             out->drag = c->size >= 60 ? bwd2_f32(c->data + 56) : 0;
             out->kind = c->size >= 28 ? bwd2_u32(c->data + 24) : 0;
+            /* detail: VDFC +0x1c, 5 floats - the detail ranges (0x4856b0 -> the loader's +0x3c) */
+            for (int k = 0; c->size >= 0x30 && k < 5; k++) out->lod[k] = bwd2_f32(c->data + 0x1c + 4 * k);
             rc = parts_load(bwd2_find(ch, n, "VGEO", 0), 100, 28, &out->geo);
             const bwd2_chunk *cp = bwd2_find(ch, n, "COLP", 0);
             if (cp && cp->size >= 48) {

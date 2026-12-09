@@ -16,8 +16,10 @@
  *
  * The art and the rules are the original's; the port's own parts (listed in ASSUMPTIONS.md) are the notepad's
  * typeface (the original's is the Windows TrueType "Lee"; here BASE6X7.FNT at twice its size), the script's message
- * lines and the mission-end banner (game_hud's), and the things the port does not have: weapon damage, specials,
- * internal components, the rear-view mirror (0x471390) and the 3D dashboard of the in-car view.
+ * lines and the mission-end banner (game_hud's), and the things the port does not have: the damage diagram's
+ * internal components, the rear-view mirror (0x471390) and the 3D dashboard of the in-car view. The weapons' diodes
+ * follow their hit points (0x456c10) and the specials panel shows the car's add-ons (0x42dfc0 / 0x42d9d0: diode,
+ * label, uses).
  */
 #ifndef I76_HUD_H
 #define I76_HUD_H

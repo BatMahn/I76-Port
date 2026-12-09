@@ -52,6 +52,8 @@ void debris_side(struct game *g, int ent, int side, double h);
 void debris_wheel(struct game *g, int ent, int slot, int hp, int hp_max);
 /* wreck.c 0x42c580(ent, 1): the wreck - every side level 4, and the tail for 10 s */
 void debris_car_wrecked(struct game *g, int ent);
+/* heli.c: 0x45c780(name, at, v, life) - a CHUNK piece */
+void debris_chunk(struct game *g, const char *name, const float at[3], const float v[3], float life);
 /* fx.c 0x430900 / 0x430e40 -> 0x45b0a0: structure ent's part k (its index in the SDF's group 0) was destroyed */
 void debris_structure_part(struct game *g, int ent, int k);
 /* combat.c 0x458710 -> 0x454940: weapon w (0 ..) of ent fires; xdf the GDF's muzzle flash, m the muzzle in the car */

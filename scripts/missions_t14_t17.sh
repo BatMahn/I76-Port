@@ -12,8 +12,10 @@ show() { grep -E "objective [0-9]+ done|mission (over|FAILED)" || true; }
 if [ "$ONLY" = all ] || [ "$ONLY" = t14 ]; then
   # the gunner at the police round the truckstop, holding fire while the truckstop is in the line (its fall takes
   # Taurus with it: machine 17's destroy); Taurus drives the van to the county line himself
-  echo "t14:"; $SIM "$DIR" t14 900 -release 1 3000 -aimat "cop1,swat1,swat2,cop2,cop3,cop4,cop5,cop6,cop7" 40 -aimfire 12 \
-    -aimclear | show
+  # land: with the routes the two SWAT vans shot the van to pieces by 76 s while the gunner was on the nearest of the
+  # police; it now takes the SWAT vans first (-aimfirst, in the list's order)
+  echo "t14:"; $SIM "$DIR" t14 900 -release 1 3000 -aimat "swat1,swat2,cop1,cop2,cop3,cop4,cop5,cop6,cop7" 40 -aimfirst \
+    -aimfire 12 -aimclear | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t15 ]; then
@@ -69,7 +71,9 @@ fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t17 ]; then
   # the gunner at Malocchio and his three, never far from the chicken path (beyond 1000 the script calls it cowardice)
-  echo "t17:"; $SIM "$DIR" t17 1500 -release 14 3000 -aimat "malocchio,cloaker,enemy1,enemy2" 40 -aimfire 12 | show
+  # land: with the routes Malocchio's car out-fought the gunner holding 40 from it (the player died at 328 s); it holds
+  # 60
+  echo "t17:"; $SIM "$DIR" t17 1500 -release 14 3000 -aimat "malocchio,cloaker,enemy1,enemy2" 60 -aimfire 12 | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = a01 ]; then

@@ -19,9 +19,9 @@
  *   Vehicles (0x429eb0 -> 0x42bac0): the side hit (the point in the car's frame: above 0.8 of the way up the top
  *     (4); else x beyond +-0.707 the right (2) or left (1) side, z beyond 0.707 the front (0), the back (3)).
  *     A collision wears the side's chassis value (VCFC +0x6d), other damage its armour (+0x5d); what a value
- *     cannot hold passes on. What passes on would go to the car's internal components (0x42bf90: engine, brakes,
- *     suspension, wheels, weapons, picked at random by region, and a random roll against what is left of them
- *     that kills the car) - NOT rebuilt: the port counts it and no car dies of damage yet.
+ *     cannot hold passes on (the add-ons' multipliers: special.c). What passes on goes to the car's internal
+ *     components (wreck.c, 0x42bf90: engine, brakes, suspension, wheels, weapons, add-ons, picked at random by
+ *     region, and a random roll against what is left of them that kills the car).
  * Weapons (wpn.c). A car's WEPN chunks name .GDF files and hardpoints (VDF HLOC). Each weapon runs the original's
  *   trigger / burst / reload machine (0x458340) on the frame's time and fires through 0x458710 (ammunition,
  *   sound) and 0x458f40 (the projectile). Rebuilt projectile updates: kinds 1, 6 and 18 (machine guns, cannons,
@@ -83,7 +83,7 @@ int  combat_part_destroyed(const struct game *g, int ent, int k);
 /* for the computer's drivers (ai_combat.c): a car's weapons in WEPN order - family and index (GDFC +0x10, +0x14),
  * projectile kind, ORDF +4 (the projectile type's +0x34: 0x458f10, the speed the aim test leads with), on a turret
  * (hardpoint type 3), and the gun's place and pointing in the world now (0x4551d0) */
-typedef struct { int family, index, kind, turret; float ord_speed, pos[3], fwd[3]; } combat_gun;
+typedef struct { int family, index, kind, turret; float ord_speed, pos[3], fwd[3]; float speed, life; } combat_gun;   /* speed, life: the GDF's (t0913, the harness) */
 int  combat_guns(const struct game *g, int ent, combat_gun *out, int max);
 /* wgroup.c: the car's weapon k - its hardpoint's mount (WEPN +0), HLOC +0x14 (a) and type (b: 3 for a turret gun),
  * GDFC family, and the dot of the gun's forward axis with the car's; -1 past the last */
@@ -93,6 +93,8 @@ void combat_pull(struct game *g, int ent, int k);
 /* 0x413570's object test: does a structure part (as the shots see them) lie on the line p0 -> p1? ignore: an
  * entity left out (the target) */
 int  combat_blocked(const struct game *g, const float p0[3], const float p1[3], int ignore);
+/* t0913, the harness: the same line against what a shot meets (every structure class, no growth) */
+int  combat_shot_blocked(const struct game *g, const float p0[3], const float p1[3], int ignore);
 /* the driver record's +0xa6d8 against the frame (0x417ad0): rammed this frame or the last (as isRammed reads it) */
 int  combat_rammed(const struct game *g, int ent);
 /* the harness: shots fired, hits made and damage dealt by one shooter */
@@ -103,4 +105,12 @@ double combat_health(const struct game *g, int ent);
 int  combat_vehicle_armour(struct game *g, int ent, int side, dmg_info *D);
 /* 0x42d010 for debris.c: the lesser of side's armour and chassis shares */
 double combat_side_share(const struct game *g, int ent, int side);
+/* specials2: the weapons' hit points (W+0xc, T+0x5c). combat_weapon_hp: the car's weapon k (combat_weapons' order);
+ * combat_weapon_comp / _damage: the .VCF's weapon j as component 10 + j (wreck.c, 0x42bf90) - its hit points, its
+ * group's a and b and its hardpoint's x (0x455140, for 0x4294e0's regions), and 0x456110 (1: destroyed);
+ * combat_more_ammo: 0x456640 (the heated seats) */
+int  combat_weapon_hp(const struct game *g, int ent, int k, int *hp, int *hp_max);
+int  combat_weapon_comp(const struct game *g, int ent, int j, int *hp, int *hp_max, int *a, int *b, float *x);
+int  combat_weapon_damage(struct game *g, int ent, int j, dmg_info *D);
+void combat_more_ammo(struct game *g, int ent);
 #endif

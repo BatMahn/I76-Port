@@ -163,6 +163,8 @@ struct debris_sys {
     int      nfl;
     int     *thrown;                /* structures: parts whose pieces went (by entity, a bit per part up to 32) */
     debris_stats st;
+    tex_image **old;                /* sweep: a remade car's .MAP textures still on flying pieces, freed once none is */
+    int      nold, capold;
 };
 
 static int drand(debris_sys *d)                 /* 0x496200: rand() - the port's own sequence */
@@ -313,6 +315,38 @@ debris_sys *debris_new(game *g)
     return d;
 }
 
+/* sweep: a texture a flying piece still shows (piece.to) is kept until the piece is gone - debris_vehicle_reset freed
+ * the old car's .MAP textures under its pieces in flight, which were then painted from freed memory (ASan, M07) */
+static int tex_on_piece(const debris_sys *d, const tex_image *t)
+{
+    for (int i = 0; i < PIECES; i++)
+        if (d->p[i].used && d->p[i].to == t) return 1;
+    return 0;
+}
+static void tex_retire(debris_sys *d, tex_image *t)
+{
+    int k = 0;
+    for (int i = 0; i < d->nold; i++) {   /* the ones retired before whose pieces are gone */
+        if (tex_on_piece(d, d->old[i])) d->old[k++] = d->old[i];
+        else tex_free(d->old[i]);
+    }
+    d->nold = k;
+    if (!t) return;
+    if (!tex_on_piece(d, t)) { tex_free(t); return; }
+    if (d->nold == d->capold) {
+        int cap = d->capold ? d->capold * 2 : 16;
+        tex_image **o = realloc(d->old, (size_t)cap * sizeof *o);
+        if (!o) {   /* (no room to keep it: the pieces lose the texture rather than paint freed memory) */
+            for (int i = 0; i < PIECES; i++) if (d->p[i].to == t) { d->p[i].to = NULL; d->p[i].from[0] = 0; }
+            tex_free(t);
+            return;
+        }
+        d->old = o;
+        d->capold = cap;
+    }
+    d->old[d->nold++] = t;
+}
+
 /* melee.c: the entity's slot holds a new car (0x462b90) with a new scene object: skins and the tail as made */
 void debris_vehicle_reset(game *g, int ent)
 {
@@ -320,7 +354,7 @@ void debris_vehicle_reset(game *g, int ent)
     if (!d || ent < 0 || ent >= d->n) return;
     dcar *c = &d->car[ent];
     free(c->p0); free(c->state); free(c->inst); free(c->cur); free(c->chk);
-    for (int k = 0; k < 13; k++) tex_free(c->map[k]);
+    for (int k = 0; k < 13; k++) tex_retire(d, c->map[k]);
     memset(c, 0, sizeof *c);
     d->thrown[ent] = 0;
     if (g->ent[ent].has_car && g->ent[ent].scene_id >= 0) car_setup(g, d, ent);
@@ -334,6 +368,8 @@ void debris_free(debris_sys *d)
         free(c->p0); free(c->state); free(c->inst); free(c->cur); free(c->chk);
         for (int k = 0; k < 13; k++) tex_free(c->map[k]);
     }
+    for (int i = 0; i < d->nold; i++) tex_free(d->old[i]);
+    free(d->old);
     for (int i = 0; i < d->nfdef; i++) free(d->fdef[i].names);
     free(d->fdef);
     free(d->fl);
@@ -630,6 +666,12 @@ void debris_car_wrecked(game *g, int ent)
     /* +0x450 = 10, flags 0x8000: 0x42b830 runs the tail until it is spent */
     c->wrecking = 1;
     c->left = 10.0f;
+}
+
+/* heli.c: 0x45c780 for a helicopter's end */
+void debris_chunk(game *g, const char *name, const float at[3], const float v[3], float life)
+{
+    if (g->debris) chunk(g, name, at, v, life);
 }
 
 /* ---- structures (0x45b0a0) ---- */

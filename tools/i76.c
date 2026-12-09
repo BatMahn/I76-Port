@@ -47,10 +47,16 @@
 #include "../src/radar.h"
 #include "../src/special.h"
 #include "../src/smk.h"
+#include "../src/bookmark.h"
+#include "../src/scene.h"
+#include "../src/sfx.h"
 
 /* the port's fixed game tick (ASSUMPTIONS.md: the original has none; 30 Hz is the rate its weapons and AI were
  * checked against in the harness) */
 #define SIM_STEP (1.0f / 30.0f)
+/* perf: at most this many ticks between two drawn frames - a machine too slow for real time plays slower instead of
+ * falling further behind (the time it could not catch up is let go) */
+#define MAX_TICKS 4
 #ifndef I76_VERSION
 #define I76_VERSION "dev"
 #endif
@@ -114,6 +120,104 @@ static int play_movie(i76fs *fs, const char *name, SDL_Renderer *ren, SDL_AudioS
     free(rgb);
     smk_close(m);
     return alive;
+}
+
+/* perf: a 640 x 480 RGB picture onto the window's texture (ARGB8888, which every SDL renderer takes as it is: an RGB24
+ * texture is converted by SDL into a copy first), then shown */
+static void show_rgb(SDL_Renderer *ren, SDL_Texture *tex, const uint8_t *rgb, int w, int h)
+{
+    void *pixels = NULL;
+    int pitch = 0;
+    if (SDL_LockTexture(tex, NULL, &pixels, &pitch)) {
+        for (int y = 0; y < h; y++) {
+            Uint32 *o = (Uint32 *)((Uint8 *)pixels + (size_t)y * (size_t)pitch);
+            const uint8_t *p = rgb + (size_t)y * (size_t)w * 3;
+            for (int x = 0; x < w; x++, p += 3) o[x] = 0xff000000u | (Uint32)p[0] << 16 | (Uint32)p[1] << 8 | p[2];
+        }
+        SDL_UnlockTexture(tex);
+    }
+    SDL_RenderClear(ren);
+    SDL_RenderTexture(ren, tex, NULL, NULL);
+    SDL_RenderPresent(ren);
+}
+
+/* perf: scene_draw's drawing (swr.h's batch) shared out over the processor's cores - every pixel gets the same
+ * operations in the same order whatever the number of threads, so the picture is the one a single thread draws.
+ * I76_THREADS=n sets the number of threads (1: none besides the game's own) */
+static struct {
+    SDL_Thread *th[15];
+    int n, gen, busy, next, parts, quit;
+    SDL_Mutex *mu;
+    SDL_Condition *go, *done;
+    swr_job job;
+    void *arg;
+} pool;
+static void pool_parts(void)
+{
+    for (;;) {
+        SDL_LockMutex(pool.mu);
+        int k = pool.next < pool.parts ? pool.next++ : -1;
+        SDL_UnlockMutex(pool.mu);
+        if (k < 0) return;
+        pool.job(pool.arg, k, pool.parts);
+    }
+}
+static int SDLCALL pool_main(void *unused)
+{
+    (void)unused;
+    int seen = 0;
+    for (;;) {
+        SDL_LockMutex(pool.mu);
+        while (pool.gen == seen && !pool.quit) SDL_WaitCondition(pool.go, pool.mu);
+        int quit = pool.quit;
+        seen = pool.gen;
+        SDL_UnlockMutex(pool.mu);
+        if (quit) return 0;
+        pool_parts();
+        SDL_LockMutex(pool.mu);
+        if (--pool.busy == 0) SDL_SignalCondition(pool.done);
+        SDL_UnlockMutex(pool.mu);
+    }
+}
+static void pool_run(void *ctx, swr_job job, void *arg, int parts)
+{
+    (void)ctx;
+    SDL_LockMutex(pool.mu);
+    pool.job = job;
+    pool.arg = arg;
+    pool.parts = parts;
+    pool.next = 0;
+    pool.busy = pool.n;
+    pool.gen++;
+    SDL_BroadcastCondition(pool.go);
+    SDL_UnlockMutex(pool.mu);
+    pool_parts();   /* this thread takes parts too */
+    SDL_LockMutex(pool.mu);
+    while (pool.busy) SDL_WaitCondition(pool.done, pool.mu);
+    SDL_UnlockMutex(pool.mu);
+}
+static void pool_start(void)
+{
+    int n = SDL_GetNumLogicalCPUCores();
+    if (getenv("I76_THREADS")) n = atoi(getenv("I76_THREADS"));
+    n = n > 8 ? 8 : n;   /* the picture is small: more threads gain little */
+    if (n < 2 || !(pool.mu = SDL_CreateMutex()) || !(pool.go = SDL_CreateCondition()) || !(pool.done = SDL_CreateCondition())) return;
+    for (int i = 0; i < n - 1; i++) {
+        pool.th[pool.n] = SDL_CreateThread(pool_main, "i76 draw", NULL);
+        if (pool.th[pool.n]) pool.n++;
+    }
+    if (pool.n) swr_set_runner(pool_run, NULL, 4 * (pool.n + 1));   /* more parts than threads: the slower cores take fewer */
+}
+static void pool_stop(void)
+{
+    swr_set_runner(NULL, NULL, 1);
+    if (!pool.n) return;
+    SDL_LockMutex(pool.mu);
+    pool.quit = 1;
+    SDL_BroadcastCondition(pool.go);
+    SDL_UnlockMutex(pool.mu);
+    for (int i = 0; i < pool.n; i++) SDL_WaitThread(pool.th[i], NULL);
+    pool.n = 0;
 }
 
 /* ---- the controls: SDL's devices in the original's channel terms (src/input.h) ---- */
@@ -289,10 +393,7 @@ static int shell_loop(shell *sh, SDL_Window *win, SDL_Renderer *ren, SDL_Texture
         if (note[0]) printf("shell: %s\n", note);
         if (r != SHELL_RUN) { SDL_StopTextInput(win); return r; }
         shell_rgb(sh, rgb);
-        SDL_UpdateTexture(tex, NULL, rgb, SHELL_W * 3);
-        SDL_RenderClear(ren);
-        SDL_RenderTexture(ren, tex, NULL, NULL);
-        SDL_RenderPresent(ren);
+        show_rgb(ren, tex, rgb, SHELL_W, SHELL_H);
         SDL_Delay(15);
     }
 }
@@ -328,7 +429,7 @@ static i76fs *find_game(const char *arg, char *used, size_t usedn, char *err, si
 int main(int argc, char **argv)
 {
     char err[600] = "", used[1024];
-    int movies = 1, first = 1, swap_arrows = 1, use_shell = 1, dev_list = 0, quit_app = 0, outcome = -1;
+    int movies = 1, first = 1, swap_arrows = 1, use_shell = 1, dev_list = 0, quit_app = 0, outcome = -1, exit_rc = 0;
     const char *mission = "t01", *movie = NULL;
     if (argc > 1 && !strcmp(argv[1], "-h")) {
         fprintf(stderr, "usage: i76 [gamedir] [mission] [-nomovies] [-keypad]\n       i76 [gamedir] -movie <file.smk>\n");
@@ -377,10 +478,14 @@ int main(int argc, char **argv)
     const int W = 640, H = 480;   /* the original's 640 x 480 layout (hud.c) */
     SDL_Window *win = SDL_CreateWindow("Interstate '76 port", W * 2, H * 2, SDL_WINDOW_RESIZABLE);
     SDL_Renderer *ren = win ? SDL_CreateRenderer(win, NULL) : NULL;
-    SDL_Texture *tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, W, H) : NULL;
+    SDL_Texture *tex = ren ? SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, W, H) : NULL;
     if (!tex) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
     SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_NONE);
     swr_target *t = swr_new(W, H);
+    uint8_t bright[256];   /* detail: the display's brightness table (scene_brightness) */
+    for (int i = 0; i < 256; i++) bright[i] = (uint8_t)i;
+    pool_start();
     /* sound: 22,050 Hz 16-bit stereo, pushed a little ahead of the picture; the game goes on without it if it fails */
     const SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, 22050 };
     SDL_AudioStream *audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
@@ -401,7 +506,7 @@ next_mission:
         int r = outcome < 0 ? SHELL_RUN : shell_mission_ended(sh, outcome);
         const char *note = shell_note(sh);
         if (note[0]) printf("shell: %s\n", note);
-        if (r == SHELL_RUN) r = shell_loop(sh, win, ren, tex, t->rgb);
+        if (r == SHELL_RUN) { SDL_SetRenderVSync(ren, 0); r = shell_loop(sh, win, ren, tex, t->rgb); }   /* its own pace, as before */
         if (r != SHELL_LAUNCH) goto shell_quit;
         mission = shell_mission(sh);
         printf("shell: playing %s with the car %s\n", mission, shell_vehicle(sh));
@@ -418,7 +523,13 @@ next_mission:
         running = 1; shot = 0; any_key = 0; screen = HUD_DRIVING; paused = 0;
     }
     g = game_new_car(fs, mission, sh ? shell_vehicle(sh) : NULL, err, sizeof err);   /* the shell's car (0x485030) */
-    if (!g) { fprintf(stderr, "%s\n", err); if (sh) { outcome = SHELL_QUIT_MISSION; goto next_mission; } return 1; }
+    if (!g) {
+        fprintf(stderr, "%s\n", err);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Interstate '76 port", err, win);   /* sweep: not only on the console */
+        if (sh) { outcome = SHELL_QUIT_MISSION; goto next_mission; }
+        exit_rc = 1;
+        goto shell_quit;   /* sweep: everything freed (it leaked) */
+    }
     if (g->player < 0) printf("%s has no player vehicle: nothing to drive\n", g->msn->name);
     hd = hud_new(g);
     {
@@ -427,9 +538,22 @@ next_mission:
         uint8_t detail[14] = { 0 };
         uint32_t fl = 0;
         detail[8] = 1;
-        if (sh) shell_options(sh, detail, &fl);
+        /* detail: the other options too - preset 3, then I76PLYR.DEF (the shell's, else the save folder's) */
+        bm_plyr plyr;
+        bm_plyr_defaults(&plyr);
+        if (sh) { shell_options(sh, detail, &fl); shell_audio(sh, plyr.audio); }
+        else {
+            char folder[1024];
+            if (bm_folder(i76fs_dir(fs), folder, sizeof folder) >= 0) bm_plyr_read(folder, &plyr);
+            memcpy(detail, plyr.detail, 14);
+            fl = plyr.flags;
+        }
         if ((fl & 1) && g->player >= 0) g->ent[g->player].car.flags |= DYN_ASSIST;
         dsh = dash_new(g, detail[8]);   /* the camera views and the 3D dashboard (dash.h); NULL without a player car */
+        dash_mirror_option(dsh, detail[13]);            /* detail: Rear Mirror */
+        if (g->scn) scene_set_detail(g->scn, detail);   /* detail: clouds, scatter, shadows, terrain, object levels, far view */
+        sfx_set_levels(g, plyr.audio);                  /* detail: the sound levels and channels */
+        scene_brightness(detail[12], bright);           /* detail: Monitor Brightness (0x43c2d0) */
     }
     /* -movie: just that file. Otherwise the mission's own intro (WRLD names it), when the file is there */
     if (movie) {
@@ -438,10 +562,12 @@ next_mission:
     } else if (movies && g->msn->intro[0] && strcmp(g->msn->intro, "null")) {
         running = play_movie(fs, g->msn->intro, ren, audio);
     }
+    /* perf: in the mission, frames shown on the display's beat (no tearing); ignored where not offered */
+    SDL_SetRenderVSync(ren, 1);
     unsigned seen = 0;
     Uint64 last = SDL_GetTicksNS();
     float acc = 0.0f;
-    int shown_q = -1;
+    int shown_q = -1, drawn = 0;
     while (running) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
@@ -505,8 +631,8 @@ next_mission:
             SDL_GetMouseState(&mx, &my);
             SDL_GetWindowSize(win, &ww, &wh);
             if (ww > 0 && wh > 0 && mx >= 0 && my >= 0 && mx < ww && my < wh) {
-                input_axis(inp, INPUT_MOUSE, 0, (int)(((2LL * (int)my - wh) << 16) / wh));
-                input_axis(inp, INPUT_MOUSE, 1, (int)(((2LL * (int)mx - ww) << 16) / ww));
+                input_axis(inp, INPUT_MOUSE, 0, (int)((2LL * (int)my - wh) * 65536 / wh));   /* sweep: * not << (a negative value) */
+                input_axis(inp, INPUT_MOUSE, 1, (int)((2LL * (int)mx - ww) * 65536 / ww));
             }
         }
         const Uint64 now = SDL_GetTicksNS();
@@ -515,7 +641,7 @@ next_mission:
         /* the original steps its logic once per drawn frame with dt from GetTickCount (0x450fa0) and has no frame
          * limiter, so its game speed drifts with the CPU (many behaviours are per frame, not per second - see
          * docs/DECOMP.md "frame timing"). The port runs the game in fixed SIM_STEP ticks instead, as many as the
-         * real time calls for, and draws as fast as the display goes. The controls' frame (0x480290) runs once
+         * real time calls for (at most MAX_TICKS a frame), and draws a frame after each that ran. The controls' frame (0x480290) runs once
          * per tick, or once per drawn frame while the map or the notepad is up */
         if (dt > 0.25f) dt = 0.25f;
         if (screen == HUD_DRIVING && !paused) acc += dt;
@@ -525,7 +651,9 @@ next_mission:
             if (input_on(inp, IN_SHOW_NOTEPAD)) screen = screen == HUD_NOTEPAD ? HUD_DRIVING : HUD_NOTEPAD;
             else if (input_on(inp, IN_SHOW_MAP)) screen = screen == HUD_MAP ? HUD_DRIVING : HUD_MAP;
         }
-        while (screen == HUD_DRIVING && !paused && acc >= SIM_STEP) {
+        int ticks = 0;
+        while (screen == HUD_DRIVING && !paused && acc >= SIM_STEP && ticks < MAX_TICKS) {
+            ticks++;
             game_input in;
             memset(&in, 0, sizeof in);
             input_frame(inp, SIM_STEP);
@@ -550,6 +678,7 @@ next_mission:
                 if (ds.controls_off) input_set_game(inp, 0);   /* 0x480680: the car died */
             }
         }
+        if (ticks == MAX_TICKS && acc >= SIM_STEP) acc = 0;   /* perf: behind real time - let the backlog go */
         if (audio) {
             /* keep about a tenth of a second queued */
             int queued = SDL_GetAudioStreamQueued(audio) / 4, want = 2205 - queued;
@@ -573,6 +702,14 @@ next_mission:
             SDL_SetWindowTitle(win, title);
         }
 
+        /* perf: while driving the picture changes only with a tick (as i76sim draws it, once a tick), so a frame
+         * with none draws nothing and sleeps until the next tick is due instead of drawing the same picture again */
+        if (screen == HUD_DRIVING && !paused && !ticks && drawn && !shot && !g->ended) {
+            float wait = SIM_STEP - acc;
+            if (wait > 0.0005f) SDL_DelayPrecise((Uint64)((wait - 0.0005f) * 1e9f));
+            continue;
+        }
+        drawn = 1;
         static const uint8_t sky_top[3] = { 96, 140, 200 }, sky_low[3] = { 214, 200, 170 };
         swr_camera cam = { .focal = 1.2f, .znear = 0.2f };
         {
@@ -584,11 +721,9 @@ next_mission:
         scene_draw(g->scn, t, &cam, 700.0f);
         if (dsh) dash_draw(dsh, g, t, &cam, hd);
         hud_draw(hd, g, t, dsh ? dash_hud_screen(dsh, g, screen) : screen);   /* game_hud when the art is missing */
+        for (size_t px = 0; px < (size_t)t->w * (size_t)t->h * 3; px++) t->rgb[px] = bright[t->rgb[px]];   /* detail */
         if (shot) { shot = 0; printf("i76.png %s\n", swr_write_png(t, "i76.png") ? "not written" : "written"); }
-        SDL_UpdateTexture(tex, NULL, t->rgb, W * 3);
-        SDL_RenderClear(ren);
-        SDL_RenderTexture(ren, tex, NULL, NULL);
-        SDL_RenderPresent(ren);
+        show_rgb(ren, tex, t->rgb, W, H);
         if (g->ended) { SDL_Delay(3000); running = 0; }
     }
     notepad(g);
@@ -613,6 +748,7 @@ next_mission:
         goto next_mission;
     }
 shell_quit:
+    pool_stop();
     shell_free(sh);
     for (int j = 0; j < 4; j++) {
         if (sticks[j].pad) SDL_CloseGamepad(sticks[j].pad);
@@ -629,5 +765,5 @@ shell_quit:
     hud_free(hd);
     game_free(g);
     i76fs_close(fs);
-    return 0;
+    return exit_rc;
 }

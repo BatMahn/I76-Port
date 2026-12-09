@@ -26,7 +26,7 @@
 #include "wgroup.h"
 #include "wreck.h"
 
-#define GAME_STEP_MAX   0.05f    /* 0x429c70: the step handed to the vehicle code is capped at 0x3d4ccccd */
+#define GAME_STEP_MAX   0.05f    /* 0x429c70: the steps handed to the vehicle code are under 0x3d4ccccd (game.c: game_steps) */
 #define GAME_OBJECTIVES 32
 #define GAME_LOG        16
 #define GAME_FAILURES   24
@@ -108,9 +108,10 @@ typedef struct game {
     wgroup_set   wgroup;        /* the player's weapon groups (wgroup.h: 0x455d90) */
     struct radar_state *radar;  /* the player's radar: contacts and target (radar.h: 0x4202d0) */
     struct hands *hands;        /* dash.c's driver's arms (hands.h), NULL without a cockpit: the hand guns (handgun.h) */
-    struct special_set *special; /* the player's specials (special.h: vehicle +0x3ec .. +0x3f4), made at the first use */
+    struct special_store *special; /* every car's specials (special.h: vehicle +0x3ec .. +0x3f4), made at the first use */
     struct melee *melee;        /* single-player melee (melee.h), NULL in other missions */
     struct sact_sys *sact;      /* sact.c: gates, structures' destroy, helicopters' height, artillery, cameras */
+    struct heli_sys *heli;      /* heli.c: the helicopters (class 9) */
 } game;
 
 /* NULL on failure with the reason in err */
@@ -128,6 +129,8 @@ int game_collide(game *g, float dt);
 /* col.c: a shot's path p + v t (0 <= t <= dt) against part k of a fixed object (0x4768c0): 1 hit (when, the face's
  * normal), 0 missed, 2 the part's box decides, -1 the part takes no part */
 int col_shot_part(game *g, int ent, int k, const float p[3], const float v[3], float dt, float *when, float n[3]);
+/* t0913: 0x413570's line test of one part (grown by grow, faces off): -1 no part, 0 miss, 1 hit, 2 the part's box grown */
+int col_line_part(const game *g, int ent, int k, const float p[3], const float v[3], float dt, float grow);
 /* a line in the script's message log (what i76sim prints and the heads-up text shows) */
 void game_log(game *g, const char *line);
 /* advance by dt seconds of real time */

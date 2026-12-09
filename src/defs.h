@@ -22,7 +22,8 @@
  * VCFC (129 bytes; I76.EXE 0x4852a0): char name[16], vdf[13], vtf[13], u32 engine, u32 suspension, u32 brakes (rows
  *       of COMPNENT.CDF's tables, from 0; 0x488110 takes them in that order), wdf[3][13] (front, middle, rear;
  *       "null" = none), then armour and chassis strength values (not decoded).
- * VDFC (64 bytes; 0x4856b0): char name[20], u32, u32, 5 x u32 (copied to the loader's context), float mass at +48
+ * VDFC (64 bytes; 0x4856b0): char name[20], u32, u32, 5 x float at +0x1c (the detail ranges, copied to the loader's
+ *       context +0x3c and by 0x423d30 to the world list's +0x1c; SDFC has them at +0x14), float mass at +48
  *       (stored at the vehicle record's +0xa4, where 0x487e50 adds each fitted component's weight), float +52,
  *       float +56, u32 +60.
  * COMPNENT.CDF (0x487e50): three sections, each a name table (u32 count, count x char[16]... padded to 64 rows) and
@@ -59,6 +60,7 @@ typedef struct {
     uint32_t  cls;
     char      xdf[14];     /* the explosion / debris definition */
     def_parts geo;         /* 6 groups */
+    float     lod[5];      /* detail: SDFC +0x14, the detail ranges (I76.EXE 0x4944e0; scene.c picks a detail level by them) */
 } sdf_def;
 
 typedef struct { int used; float right[3], up[3], fwd[3], pos[3]; } def_loc;   /* used: the record's first u32 is 1 */
@@ -69,6 +71,7 @@ typedef struct {
     uint32_t  kind;        /* VDFC +24: the vehicle kind, 0x4856b0 -> vehicle +0x47c (1 cars ... 5 trucks, 6 tank, 7 helicopters,
                             * 8 turrets, 9 Armadillo); picks the horn (0x476380) and, for 5 - 7, the engine sound (0x476310) */
     def_parts geo;         /* 28 groups */
+    float     lod[5];      /* detail: VDFC +0x1c, the detail ranges (0x4856b0) */
     def_loc   wheel[6];
     int       nwheel;
     int       has_colp;

@@ -6,10 +6,13 @@
  * the record's slots +0x3a8 + 4 x slot: 0 .. 5 wheels (class 30; 0 front right, 1 front left, 4 rear right, 5 rear
  * left, 2 / 3 the middle pair), 6 the driver (class 20, 400 hit points), 7 the engine (21), 8 the suspension (23),
  * 9 the brakes (22) - engine, suspension and brakes with COMPNENT.CDF's hit points (0x487e50: the row's first word),
- * wheels 100 (0x42faf0); 10 .. 15 weapons, 17 .. 19 add-ons. The player's car (single player) has four times the
- * hit points and twice the armour and chassis (0x4294e0). Each of seven regions of the body (0 front, 1 front left,
+ * wheels 100 (0x42faf0); 10 .. 16 the .VCF's weapons (combat.c: class 50, hit points W+0xc of T+0x5c, 0x456110)
+ * and 17 .. 19 the add-ons (special.c: class 24, 10 hit points, 0x42d8a0). The player's car (single player) has four
+ * times the hit points of classes 20 - 30 (not the weapons) and twice the armour and chassis (0x4294e0). Each of seven regions of the body (0 front, 1 front left,
  * 2 back left, 3 front right, 4 back right, 5 back, 6 top: 0x429eb0) lists the slots it reaches, padded with -1
- * ("missed"). What gets past armour and chassis goes to a component picked at random from the region's list; a
+ * ("missed"); weapons go in by their group (a, b and the hardpoint's x), add-ons 0 and 1 in a random region each.
+ * With usable cup holders (special class 9) one blow in ten (rand() % 100 < 10) goes no further.
+ * What gets past armour and chassis goes to a component picked at random from the region's list; a
  * component takes what its hit points can (and works worse for it: engine power, brakes, suspension, wheel grip);
  * once it is at 0 it soaks a quarter of its hit points from each further blow - or, with a roll of rand() % 100
  * times the car's remaining share of component hit points under the blow x 2.5 (x 0.1 for the player's car), the
@@ -58,5 +61,8 @@ int  wreck_sign_hit(struct game *g, int ent, const dmg_info *D);
 
 /* for the harness: a car's component hit points (slot 0 .. 9), -1 for an empty slot; returns slots filled */
 int  wreck_components(const struct game *g, int ent, int hp[10], int hp_max[10]);
+/* for the harness (i76sim -hurt): a type-1 blow of amount to component slot (0 - 19) of a car, through the slot's
+ * damage function as 0x42bf90 calls it once it has picked the slot; returns 1 if that destroyed it */
+int  wreck_component_hit(struct game *g, int ent, int slot, int amount);
 void wreck_trace(struct game *g, int on);
 #endif

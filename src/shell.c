@@ -267,12 +267,20 @@ struct shell {
     char     melee_model[33];        /* block +0x2e: the player's car's make / model */
     bm_standing st[16];              /* STANDINGS (0x1009a668) */
     int      nst;
+    /* detail: the Graphic Detail / Audio Control pages - the bytes kept for Cancel, each item's hit size (fixed when
+     * first made) and the size its text last took; DATABASE 68 (0x10068c08, the screen modes' font) */
+    uint8_t  pg_was[14];
+    int      pg_w[64], pg_h[64], pg_dw[64], pg_dh[64];
+    uint8_t *font68;
+    size_t   font68len;
 };
 
 static int load_car(shell *s, const char *name);   /* shell2: the T.R.I.P.'s car */
 static void write_car(shell *s);
 /* shell3 */
 static void options_open(shell *s);
+static void graphic_detail_open(shell *s);   /* detail */
+static void audio_open(shell *s);
 static void load_bm_open(shell *s, int from_menu);
 static void save_bm_open(shell *s, int back);
 static void melee_setup(shell *s, int scenario);
@@ -1461,8 +1469,8 @@ static int options_frame(shell *s)
         s->port_list = 0;
         main_menu(s);
         break;
-    case 2: snprintf(s->note, sizeof s->note, "Graphic Detail (state 5, 0x1003e7c0) is not in the port; I76PLYR.DEF's detail bytes are kept as read"); break;
-    case 3: snprintf(s->note, sizeof s->note, "Audio Control (state 6, 0x10039a90) is not in the port"); break;
+    case 2: pop_screen(s, 0); graphic_detail_open(s); break;   /* state 5 (detail) */
+    case 3: pop_screen(s, 0); audio_open(s); break;            /* state 6 (detail) */
     case 4: snprintf(s->note, sizeof s->note, "Control Configuration (state 7, 0x100093a0) is not in the port"); break;
     case 10: snprintf(s->note, sizeof s->note, "Credits (state 9, 0x10032790) are not in the port"); break;
     case 11: snprintf(s->note, sizeof s->note, "Modem Setup (state 3, 0x100379a0) is not in the port"); break;
@@ -1511,6 +1519,210 @@ static int exit_ask_frame(shell *s)
     options_open(s);
     return SHELL_RUN;
 }
+
+/* ---- detail: OPTIONS' Graphic Detail (state 5, 0x1003e7c0 / 0x1003eef0) and Audio Control (state 6, 0x10039a90 /
+ * 0x10039530 / 0x10039b50) pages. Both are 0x10008430 item tables (0x2c-byte records, see dlg_item above) whose value
+ * items hold a pointer to an option byte (+0x28, +0x24 for the bars and levels) and a string table (+0x24): the make
+ * draws table[byte] (0x1003e6b0 font 70, 0x1003e6e0 font 68) or "%d.00" (0x10039390), the action steps the byte
+ * (0x1003e710 .. 0x1003e780, 0x10039440 / 0x10039460) and the whole table is drawn again (0x10008520: every item's
+ * old text taken off - 0x10033390 puts back what was under it - and made anew). A value item's w / h are the text's
+ * own as first made (0x10008430: the made object's +0x24 / +0x20) and stay so ---- */
+enum { PG_LABEL, PG_VALUE, PG_NUM, PG_LEVEL, PG_BAR, PG_BUTTON };
+enum { PR_NONE, PR_RES, PR_11, PR_2, PR_3, PR_9, PR_SET };   /* the actions */
+typedef struct {
+    short x, y, w, h;
+    char kind, font68, audio, idx, rule;   /* audio: the byte is plyr.audio[idx], else plyr.detail[idx] */
+    const char *const *strs;
+    short nstr, id;
+    const char *label;
+} pg_item;
+static const char *const pg_res[8] = { "Error!!", "1600x1200", "1280x1024", "1024x768", "800x600", "640x480", "480x360", "320x200" };   /* 0x10067aa8 */
+static const char *const pg_vis[3] = { "Near", "Medium", "Far" };   /* 0x10067ac8 */
+static const char *const pg_onoff[2] = { "Off", "On" };            /* 0x10067ad8, 0x10067ae0 */
+static const char *const pg_lmh[3] = { "Low", "Medium", "High" };  /* 0x10067ae8 */
+static const char *const pg_lh[2] = { "Low", "High" };             /* 0x10067af8, 0x10067b00 */
+static const char *const pg_olh[3] = { "Off", "Low", "High" };     /* 0x10067b08, 0x10067b20 */
+#define PGL(x, y, t) { x, y, -1, -1, PG_LABEL, 0, 0, 0, PR_NONE, NULL, 0, 0, t }
+#define PGV(x, y, i, r, tab, n) { x, y, -1, -1, PG_VALUE, 0, 0, i, r, tab, n, 0, NULL }
+#define PGB(x, id, t) { x, 438, -1, -1, PG_BUTTON, 0, 0, 0, PR_NONE, NULL, 0, id, t }
+static const pg_item pg_detail[] = {   /* 0x1003e7c0: labels at x 200 (0x10008730), values at x 397 */
+    PGL(200, 118, "Screen Resolution"), { 397, 118, -1, -1, PG_VALUE, 1, 0, 0, PR_RES, pg_res, 8, 0, NULL },
+    PGL(200, 141, "Monitor Brightness"), { 397, 141, -1, -1, PG_NUM, 0, 0, 0xc, PR_11, NULL, 0, 0, NULL },
+    PGL(200, 187, "Visibility Range"), PGV(397, 187, 0xa, PR_3, pg_vis, 3),
+    PGL(200, 210, "Clouds"), PGV(397, 210, 1, PR_2, pg_onoff, 2),
+    PGL(200, 256, "Terrain Textures"), PGV(397, 256, 0xb, PR_2, pg_onoff, 2),
+    PGL(200, 279, "Terrain Resolution"), PGV(397, 279, 7, PR_3, pg_lmh, 3),
+    PGL(200, 325, "Terrain Detail"), PGV(397, 325, 2, PR_2, pg_lh, 2),
+    PGL(200, 348, "Object Detail"), PGV(397, 348, 9, PR_2, pg_lh, 2),
+    PGL(200, 371, "Shadow Detail"), PGV(397, 371, 6, PR_3, pg_olh, 3),
+    PGL(200, 417, "Rear Mirror"), PGV(397, 417, 0xd, PR_3, pg_olh, 3),
+    PGB(288, 1, "Reset"), PGB(350, 2, "Done"), PGB(402, 3, "Cancel"),
+    { -1, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, NULL } };
+/* 0x10039530: a level (0x100393e0: "Off" at 0 or 1, else "%d.00"; 0x10039440 steps 0 .. 10, 0x10039460 0 .. 8) at
+ * x 400 by its label at x 204, then its bars (12 x 15, 17 apart from x 0xca, font 71 "x" when the byte is at least
+ * the bar's number, 0x10039480; a press sets the byte to it - 0x100394d0 / 0x100394f0 / 0x10039510 also hand the
+ * level to I76.EXE's table +0x38 / +0x3c / +0x40, the channels' 0x100394c0 does not) */
+#define PGA(y, i, r, by, nb) { 400, y, -1, -1, PG_LEVEL, 0, 1, i, r, NULL, nb, by, NULL }
+static const pg_item pg_audio[] = {
+    PGL(204, 140, "Music Level"), PGA(140, 0, PR_11, 0xa4, 10),
+    PGL(204, 209, "Sfx Level"), PGA(209, 1, PR_11, 0xe9, 10),
+    PGL(204, 278, "Voice Level"), PGA(278, 2, PR_11, 0x12e, 10),
+    PGL(204, 347, "Number Of Channels"), PGA(347, 3, PR_9, 0x173, 8),
+    PGB(350, 1, "Done"), PGB(402, 2, "Cancel"),
+    { -1, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, NULL } };
+#define PG_MAX 64
+static int pg_items(const shell *s, pg_item *out)
+{
+    int n = 0;
+    for (const pg_item *it = s->screen == SHELL_AUDIO ? pg_audio : pg_detail; it->x >= 0 && n < PG_MAX; it++) {
+        out[n++] = *it;
+        if (it->kind != PG_LEVEL) continue;
+        /* the bars after their level (the Music bars inline, the others by 0x10039d20), ids 1 .. nb */
+        for (int k = 0; k < it->nstr && n < PG_MAX; k++) {
+            pg_item b = { (short)(0xca + 17 * k), it->id, 12, 15, PG_BAR, 0, 1, it->idx, PR_SET, NULL, 0, (short)(k + 1), NULL };
+            out[n++] = b;
+        }
+    }
+    return n;
+}
+static uint8_t *pg_byte(shell *s, const pg_item *it) { return it->audio ? &s->plyr.audio[(int)it->idx] : &s->plyr.detail[(int)it->idx]; }
+static void pg_text(shell *s, const pg_item *it, char *out, size_t n)
+{
+    unsigned v = *pg_byte(s, it);
+    switch (it->kind) {
+    case PG_LABEL: case PG_BUTTON: snprintf(out, n, "%s", it->label); break;
+    case PG_VALUE: snprintf(out, n, "%s", v < (unsigned)it->nstr ? it->strs[v] : ""); break;   /* past the table: a null entry */
+    case PG_NUM: snprintf(out, n, "%u.00", v); break;
+    case PG_LEVEL: if (v <= 1) snprintf(out, n, "Off"); else snprintf(out, n, "%u.00", v); break;
+    default: snprintf(out, n, "%s", v >= (unsigned)it->id ? "x" : ""); break;   /* 0x100673b0 / 0x100673b4 */
+    }
+}
+static const uint8_t *pg_font(const shell *s, const pg_item *it, size_t *len)
+{
+    if (it->kind == PG_BUTTON || it->kind == PG_BAR) { *len = s->font71len; return s->font71; }
+    if (it->font68) { *len = s->font68len; return s->font68; }
+    *len = s->font70len;
+    return s->font70;
+}
+/* 0x10008520 (and 0x10008430 the first time): each item's old text off, then made again */
+static void pg_draw(shell *s, int first)
+{
+    pg_item it[PG_MAX];
+    int n = pg_items(s, it);
+    for (int i = 0; i < n; i++)
+        if (!first && s->pg_dw[i] > 0) restore(s, it[i].x, it[i].y, s->pg_dw[i], s->pg_dh[i]);
+    for (int i = 0; i < n; i++) {
+        char t[32];
+        size_t fl;
+        const uint8_t *f = pg_font(s, &it[i], &fl);
+        pg_text(s, &it[i], t, sizeof t);
+        /* labels and buttons through the colour map with [1] = 0xc8; the bars' records have no map (+0x14 = 0) */
+        int w = text_ink(s, f, fl, it[i].x, it[i].y, t, it[i].kind == PG_BAR ? 0 : 0xc8);
+        s->pg_dw[i] = w;
+        s->pg_dh[i] = font_h(f, fl);
+        if (first) {
+            s->pg_w[i] = it[i].w >= 0 ? it[i].w : w;
+            s->pg_h[i] = it[i].h >= 0 ? it[i].h : font_h(f, fl);
+        }
+    }
+}
+/* 0x100085d0: the first item under the pointer, x <= px < x + w and y <= py < y + h; only those that act count */
+static int pg_hit(const shell *s, pg_item *out)
+{
+    pg_item it[PG_MAX];
+    int n = pg_items(s, it);
+    for (int i = 0; i < n; i++) {
+        if (it[i].kind == PG_LABEL) continue;
+        if (it[i].x <= s->mx && s->mx < it[i].x + s->pg_w[i] && it[i].y <= s->my && s->my < it[i].y + s->pg_h[i]) { *out = it[i]; return i; }
+    }
+    return -1;
+}
+static void pg_open(shell *s, int screen)
+{
+    push_screen(s);
+    s->screen = screen;
+    /* the bytes kept for Cancel: the 14 detail bytes (0x1009bab8) or the 6 sound bytes (0x10092d1c) */
+    memcpy(s->pg_was, screen == SHELL_AUDIO ? s->plyr.audio : s->plyr.detail, screen == SHELL_AUDIO ? 6 : 14);
+    int pic = screen == SHELL_AUDIO ? 7 : 9;   /* 0x1003de70(7) / (9) */
+    if (load_picture(s, pic)) snprintf(s->note, sizeof s->note, "DATABASE.MW2: entry %d does not load", pic);
+    memset(s->pg_dw, 0, sizeof s->pg_dw);
+    pg_draw(s, 1);
+}
+static void graphic_detail_open(shell *s) { pg_open(s, SHELL_GRAPHIC_DETAIL); }
+static void audio_open(shell *s) { pg_open(s, SHELL_AUDIO); }
+/* back to OPTIONS (0x10063794 = 1, 0x1008ea10 = 0): the page's screen closed (0x1003d100) and state 0 */
+static void pg_close(shell *s)
+{
+    pop_screen(s, 0);
+    options_open(s);
+}
+/* 0x1003eef0 / 0x10039b50 with 0xc004 */
+static int pg_frame(shell *s)
+{
+    if (s->state != 1) return SHELL_RUN;
+    pg_item it;
+    if (pg_hit(s, &it) < 0) return SHELL_RUN;
+    uint8_t *b = pg_byte(s, &it);
+    switch (it.rule) {
+    case PR_RES: do { if (++*b >= 8) *b = 1; } while (0); break;   /* 0x1003e710: every mode taken as available (ASSUMPTIONS.md) */
+    case PR_11: if (++*b > 10) *b = 0; break;      /* 0x1003e740, 0x10039440 */
+    case PR_2: if (++*b >= 2) *b = 0; break;       /* 0x1003e760 */
+    case PR_3: if (++*b >= 3) *b = 0; break;       /* 0x1003e780 */
+    case PR_9: if (++*b > 8) *b = 0; break;        /* 0x10039460 */
+    case PR_SET: *b = (uint8_t)it.id; break;       /* 0x100394c0 .. 0x10039510 */
+    default: break;
+    }
+    pg_draw(s, 0);
+    if (it.kind != PG_BUTTON) return SHELL_RUN;
+    if (s->screen == SHELL_GRAPHIC_DETAIL) {
+        if (it.id == 1) {
+            /* Reset: I76.EXE's table +0x48 (0x44e260, the preset by the processor) over all 14 bytes, then the page
+             * opened again (state 5) - which keeps the new bytes for Cancel */
+            bm_plyr p;
+            bm_plyr_defaults(&p);
+            memcpy(s->plyr.detail, p.detail, 14);
+            pop_screen(s, 0);
+            graphic_detail_open(s);
+            return SHELL_RUN;
+        }
+        /* Done: table +0x4c (0x44de10) answers 0, so the question 0x1003f120 is never asked: I76PLYR.DEF; Cancel: the
+         * bytes back */
+        if (it.id == 2) plyr_write(s);
+        else memcpy(s->plyr.detail, s->pg_was, 14);
+    } else {
+        if (it.id == 1) plyr_write(s);   /* Done */
+        else memcpy(s->plyr.audio, s->pg_was, 6);   /* Cancel (and the music level handed back, table +0x38) */
+    }
+    pg_close(s);
+    return SHELL_RUN;
+}
+/* the port's keys on the two pages: Esc as the original's (0x10038640 == 3: OPTIONS, the bytes as they are now, not
+ * written), the arrows from item to item, Enter clicks */
+static int pg_key(shell *s, int key)
+{
+    if (s->modal || (s->screen != SHELL_GRAPHIC_DETAIL && s->screen != SHELL_AUDIO)) return 0;
+    if (key == SHELL_KEY_ESC) { pg_close(s); return 1; }
+    if (key == SHELL_KEY_ENTER) { if (s->key_ptr) s->key_press = 1; return 1; }
+    pg_item it[PG_MAX];
+    short spot[PG_MAX][2];
+    int n = pg_items(s, it), m = 0;
+    for (int i = 0; i < n; i++)
+        if (it[i].kind != PG_LABEL) {
+            spot[m][0] = (short)(it[i].x + (s->pg_w[i] > 2 ? s->pg_w[i] / 2 : 1));
+            spot[m++][1] = (short)(it[i].y + (s->pg_h[i] > 2 ? s->pg_h[i] / 2 : 1));
+        }
+    if (!m) return 1;
+    int back = key == SHELL_KEY_UP || key == SHELL_KEY_LEFT;
+    int k = s->focus < 0 || s->focus >= m ? (back ? 0 : m - 1) : s->focus;
+    k = (k + (back ? m - 1 : 1)) % m;
+    s->focus = k;
+    s->kx = spot[k][0];
+    s->ky = spot[k][1];
+    s->key_ptr = 1;
+    return 1;
+}
+/* the options as the game reads them at the start of a mission (I76.EXE 0x44d660: the record, 0x5e14d0, 0x5e14de) */
+void shell_audio(const shell *s, uint8_t audio[6]) { memcpy(audio, s->plyr.audio, 6); }
 
 /* ---- the bookmark screens. Both: 10 lines from y 0xb8, 0x1006aea0 / 0x1008b530 = font 69's height + 8 apart, each
  * "Scene %d. " (the mission played + 1 when it was won) at x 0xba and the name at x 0x113 in font 70, the place
@@ -2126,6 +2338,7 @@ shell *shell_new(i76fs *fs, int dev_list, char *err, size_t errn)
     for (int i = 0; i < 3; i++) s->bars[i] = shell_db_entry(s, 33 + i, 0, &s->barlen[i]);
     /* shell3: DATABASE 70 (0x10068c14); the save folder (bookmark.h); I76PLYR.DEF (ShellMain -> 0x10039e20) */
     s->font70 = shell_db_entry(s, 70, 0, &s->font70len);
+    s->font68 = shell_db_entry(s, 68, 0, &s->font68len);   /* detail: 0x10068c08 */
     s->folder_kind = bm_folder(i76fs_dir(fs), s->folder, sizeof s->folder);
     bm_plyr_defaults(&s->plyr);
     if (s->folder_kind >= 0 && !bm_plyr_read(s->folder, &s->plyr)) s->salvage_off = (s->plyr.flags & 2) != 0;
@@ -2150,6 +2363,7 @@ void shell_free(shell *s)
     free(s->dlg);
     free(s->font71);
     free(s->font70);
+    free(s->font68);
     for (int i = 0; i < 3; i++) free(s->bars[i]);
     free(s->car);
     free(s->trip4);
@@ -2240,6 +2454,7 @@ void shell_key(shell *s, int key)
         if (s->screen == SHELL_SAVE_BOOKMARK && s->editing && !s->modal && n) { s->edit[n - 1] = 0; bm_edit_draw(s, 1); }
         return;
     }
+    if (pg_key(s, key)) return;   /* detail */
     if (shell3_key(s, key)) return;
     if (s->screen == SHELL_MAIN_MENU) {
         if (key == SHELL_KEY_ESC) { s->kx = 0; s->ky = 0; s->key_ptr = 1; s->key_press = 1; return; }
@@ -2324,6 +2539,7 @@ int shell_frame(shell *s)
     if (s->screen == SHELL_OPTIONS) return options_frame(s);
     if (s->screen == SHELL_PLAY_OPTIONS) return play_options_frame(s);
     if (s->screen == SHELL_EXIT_ASK) return exit_ask_frame(s);
+    if (s->screen == SHELL_GRAPHIC_DETAIL || s->screen == SHELL_AUDIO) return pg_frame(s);   /* detail */
     if (s->screen == SHELL_LOAD_BOOKMARK) return load_bm_frame(s);
     if (s->screen == SHELL_SAVE_BOOKMARK) return save_bm_frame(s);
     if (s->screen == SHELL_MELEE_SETUP) return melee_setup_frame(s);

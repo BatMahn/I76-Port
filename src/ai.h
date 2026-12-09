@@ -41,9 +41,10 @@
  * (0x415da0) and the buildings in front (0x4158c0); and the check that the car is stuck against something (0x415690).
  *
  * Combat - attack (row 6) and what it pushes (7, 20, 21, 28, 29), firing (0x40f410) and nearestEnemy - is in
- * ai_combat.c (ai_combat.h). NOT rebuilt yet (ASSUMPTIONS.md has the list): the look ahead's projectile part
- * (0x4163d0); the search's shortcut along one road (0x412a00) and its ninth neighbour (links, 0x4100a0)
- * with the route pass that goes with links (0x411a20); roads that close on themselves (0x4110f0).
+ * ai_combat.c (ai_combat.h). The roads' pieces, the nearest road point (0x490f80), the walk along one road with
+ * roads that close on themselves (0x411310, 0x4110f0), the search's shortcut along one road (0x412a00) and its
+ * ninth neighbour, links across bridges (0x4100a0, 0x4126b0, 0x411a20), are in route.c (route.h). NOT rebuilt yet
+ * (ASSUMPTIONS.md has the list): the look ahead's projectile part (0x4163d0).
  */
 #ifndef I76_AI_H
 #define I76_AI_H
@@ -122,8 +123,11 @@ typedef struct ai_car {
 struct ai_search;
 
 /* one mission's shared state: the route search and who holds it (0x505440, 0x4a88c8, 0x4eec30) */
+struct route_net;
+
 typedef struct {
     struct ai_search *search;
+    struct route_net *net;        /* road pieces and bridge links (route.c); made by game_new, freed here */
     int owner, refused, touched;
     float dt;
     unsigned rand_state;          /* the C runtime's rand (0x496200) */

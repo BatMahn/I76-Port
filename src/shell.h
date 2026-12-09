@@ -32,7 +32,8 @@
  * exit question (state 2, 0x100334b0), I76PLYR.DEF read and written (0x10039e20 / 0x10039f30), "trip4.spc" as a file,
  * the melee set-up (0x10013040 states 0 / 1: the map or scenario, - / + opponents, ENTER AREA, CANCEL) and the
  * STANDINGS after a melee (0xc025, 0x1003bb50, NSCR.DAT) - the files are bookmark.h's. Not here: choosing and
- * repairing parts on the form, the van, Graphic Detail and the other OPTIONS pages, the melee set-up's car / variant /
+ * repairing parts on the form, the van, Control Configuration, Modem Setup and Credits (OPTIONS' Graphic Detail and Audio
+ * Control pages are the "detail" work's: states 5 and 6), the melee set-up's car / variant /
  * chassis / name, the car choice before mission 17, multiplayer, the ending; ASSUMPTIONS.md lists what the port does
  * instead. The keyboard is the port's: the original's screens are mouse only (but for a bookmark's name).
  *
@@ -61,7 +62,8 @@ enum { SHELL_MAIN_MENU = 0xc00e, SHELL_MISSION_LIST = 0xc020,
        SHELL_REPAIR = 0xc00f, SHELL_NOTICE = 0xc015, SHELL_SALVAGE = 0xc017,   /* between T.R.I.P. missions */
        /* shell3: the states of 0x10026420 that are screens over another (0x100 + the state) and the melee set-up */
        SHELL_OPTIONS = 0x100, SHELL_SAVE_BOOKMARK = 0x101, SHELL_EXIT_ASK = 0x102, SHELL_PLAY_OPTIONS = 0x104,
-       SHELL_LOAD_BOOKMARK = 0x10b, SHELL_MELEE_SETUP = 0xc021, SHELL_STANDINGS = 0xc025 };
+       SHELL_LOAD_BOOKMARK = 0x10b, SHELL_MELEE_SETUP = 0xc021, SHELL_STANDINGS = 0xc025,
+       SHELL_GRAPHIC_DETAIL = 0x105, SHELL_AUDIO = 0x106 /* detail: OPTIONS' states 5 and 6 */ };
 /* a mission's outcome as I76.EXE leaves it in 0x4a80f4 */
 enum { SHELL_LOST = 0, SHELL_WON = 1, SHELL_QUIT_MISSION = 2 };
 
@@ -97,6 +99,8 @@ const char *shell_save_folder(const shell *s, int *kind);
 /* I76PLYR.DEF's values as the game reads them (I76.EXE 0x44d660): the 14 detail bytes (0x5e14d0; +8 the 3D
  * dashboard 0x5e14d8) and the option flags (0x5e14e4: 1 arcade physics, 2 no salvage management, ...) */
 void shell_options(const shell *s, uint8_t detail[14], uint32_t *flags);
+/* detail: I76PLYR.DEF's 6 sound bytes (0x5e14de: music, effects, voice levels, channels, ...) */
+void shell_audio(const shell *s, uint8_t audio[6]);
 /* the game's side writing I76PLYR.DEF after a mission (I76.EXE 0x402562 -> 0x44d7b0): the dashboard as left */
 void shell_set_dash3d(shell *s, int dash3d);
 /* after a melee launch (block mode 3 / 4): the cars the set-up chose - the player's car file (no ".vcf"), the

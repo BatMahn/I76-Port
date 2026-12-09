@@ -27,8 +27,7 @@
  * guns and cannons and unguided rockets - where the shot will be when it passes closest to where the target will
  * be, jittered by the shooting skill, within 3 / 6 / 10 of it (by range; 20 for a building) with a clear line
  * (0x413570) and no friend near the line of fire; droppers - the target will be on this spot within 7 s while it
- * is behind. Mortars (0x413b64), guided rockets (0x413fd7) and flame (0x414288 is read but the port has no flame
- * projectile, so not rebuilt) never fire.
+ * is behind. Mortars (0x413b64), guided rockets (0x413fd7) and flame (0x414288): ai_aim.c (ai_aim.h).
  *
  * Also nearestEnemy (0x409590), which the T01 script feeds to attack.
  */
@@ -73,6 +72,8 @@ void  aic_predict(const game *g, int ent, float t, float out[3]);
 void aic_fire(game *g, int ent, int target);
 /* sact.c: 0x413b10 with given skills (the class-8 guns, 0x428e80) */
 int  aic_aim_skilled(game *g, int ent, int target, float skill_d, float skill_c, const combat_gun *gun);
+/* 0x413570 for ai_aim.c: a clear line from the car to the target */
+int  aic_line_clear(game *g, int ent, int target);
 /* script actions of the drivers' fight (nearestEnemy); -2 if id is not one of them */
 int  aic_action(game *g, int machine, int id, int argc);
 

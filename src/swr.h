@@ -76,6 +76,24 @@ void swr_sprite_tbl(swr_target *t, float x0, float y0, float x1, float y1, float
  * is painted over it without the depth test, as I76.EXE's buckets, painted far to near without a depth buffer
  * (0x48d820), would; the rest is depth tested as before */
 void swr_painter(int on);
+/* perf: the band under the sky (scene.c, 0x4080d0) - for each pixel v = ax (x + 0.5) + ay (y + 0.5) + a0; where
+ * bottom < v < top and nothing with depth has been drawn, the colour index through lum's row of (v - top) / scale;
+ * and swr_clear_layer: the layer plane cleared */
+void swr_band(swr_target *t, float ax, float ay, float a0, float bottom, float top, float scale, int colour,
+              const uint8_t *lum, const uint8_t *pal);
+void swr_clear_layer(swr_target *t);
+/* perf: a batch. From swr_batch_begin(t) to swr_batch_end() the drawing calls on t (swr_poly_paint, swr_sprite,
+ * swr_sprite_tbl, swr_band, swr_clear_layer and swr_painter) are kept, in order, and done at swr_batch_end - with the
+ * picture's rows dealt out in blocks of four to the runner's parts: run(ctx, job, arg, parts) must call job(arg, k,
+ * parts) once for each k = 0 .. parts - 1, from any threads, and return when all are done. Every pixel gets the same
+ * operations in the same order as without the batch, so the picture is the same for any number of parts. With no
+ * runner (or parts 1) the batch is drawn in the calling thread. swr_clear and swr_write_png on t draw what is kept
+ * first */
+typedef void (*swr_job)(void *arg, int part, int parts);
+typedef void (*swr_runner)(void *ctx, swr_job job, void *arg, int parts);
+void swr_set_runner(swr_runner run, void *ctx, int parts);
+void swr_batch_begin(swr_target *t);
+void swr_batch_end(void);
 void swr_look(swr_camera *c, const float pos[3], float yaw, float pitch);
 /* 0 on success */
 int swr_write_png(const swr_target *t, const char *path);

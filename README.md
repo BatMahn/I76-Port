@@ -25,7 +25,10 @@ it reads the original's INPUT.MAP and GAMEKEY.MAP for keyboard, mouse and gamepa
 the T.R.I.P. and training; tyres, horns and the CD music (from your own rip) play. What doesn't yet: the rest of the
 menus, saving, multiplayer, and testing beyond the headless runs. The details follow.
 
-### Where it is: thirteenth milestone - bookmarks and options, shadows, most of the story won headless
+### Where it is: fourteenth milestone - helicopters, route links, the whole arsenal, faster drawing
+
+The headless test runs below were each tuned against the game as it stood when they were written; with 0.14.0's
+changes several of them lose as they stand and are being re-tuned (KNOWN_ISSUES.md, "Headless test runs").
 
 Not the game yet, but the first mission now plays through to its end the way the original's code plays it: the
 opening shots with both cars rolling down the highway under the script's control, your partner leading you to
@@ -47,7 +50,7 @@ drawn through the original's palette and lighting rules, with its dashboard, rad
   and steering controllers, skills, and the behaviours goto, follow, sit, guard, hide, evade and race, plus the two that recover a car rolling
   backwards or without traction - with the
   route search (A* over the terrain's surface types, a hundred nodes a frame) and the passes that lay a found
-  route along the roads' right-hand lanes. Combat (`src/ai_combat.c`): `attack` and the original's one combat
+  route along the roads' right-hand lanes, across bridges and the short way round closed roads (`src/route.c`). Combat (`src/ai_combat.c`): `attack` and the original's one combat
   row with its moves table, chasing, charging and coming alongside, handbrake turns, waiting a turn, and firing
   with the original's lead and line-of-sight tests. Also the behaviours that see a collision coming (17 - 19, see
   below). Not in this release: a few corners of the route code (`src/ai.h` lists
@@ -93,7 +96,9 @@ cutscene. From 4 min 35 s the three enemies attack the diner, Taurus and the pla
 everything in it - the drivers, the explosions' damage, the scripted gunner's aim, which is not the game's - and
 it changed with this release: with `-aim 4215 38691 60` (one unit off the earlier command) the mission is won at
 20 frames a second ("mission over: success" at 9 min 11 s), 25 (10 min 21 s) and 30 (12 min 13 s); at 40 the
-player's car is rolled and destroyed, at 45 Taurus dies late in the fight.
+player's car is rolled and destroyed, at 45 Taurus dies late in the fight. (With the route links and the
+helicopters - CHANGELOG "land" - it is won at 25 (12 min 15.8 s) and 30 (10 min 51.9 s); at 20 Taurus dies at 8 min
+50 s - 0.13.0 already lost it at 20: "Don't treat Taurus like that!" at 6 min 38.5 s.)
 
 **T02, T03, T04 and T05** are won headless by the test drivers of `i76sim` at 30 frames a second
 (`sh scripts/missions_t02_t05.sh <gamedir>`; CHANGELOG, "missions2"): "mission over: success" at 11 min 53 s,
@@ -107,14 +112,21 @@ attack driver. **T10 and T11** are won the same way (`sh scripts/missions_t09_t1
 island in the Pecos down its ridge, the riverbed, the bridge to the west bank, Taurus on 380 West). **T09, T12 and
 T13 are not won yet** (the same script shows how far they get): T09's Calisto out-shoots the chasing car and the
 gas launcher's stream - the weapon that reaches past his armour - stays two points long at 20 - 30 frames a second;
-T12 needs the helicopters' flight and its lead car turns over at 30 frames a second; T13's ten raiders outlast the
-scripted gunner's armour and ammunition.
+T12's lead car turns over at 30 frames a second, before the helicopter (objective 2) comes into it; T13's ten
+raiders outlast the scripted gunner's armour and ammunition.
 
 **Scenarios S01, S02, S03 and S07** are won the same way (S04 won on its own branch but loses now that shots can meet trees, signs, ramps and bridges) (`sh scripts/scenarios.sh <gamedir>`; CHANGELOG,
 "scen"): 15 min 56 s, 11 min 29 s, 13 min 51 s, 13 min 17 s and 3 min 27 s. S03 and S04 needed the script's entity
 table to grow as the original's does (nearestBlg, nearestEnemy, whoShot & co. add what it lacks: `src/stab.c`) - the
-wrecking cars had attacked the player instead of the buildings. S05 waits for the drivers' route links across bridges
-(the school bus falls off one); S06 for the helicopters and a way over the border fence (KNOWN_ISSUES).
+wrecking cars had attacked the player instead of the buildings. S05's bus now reaches its bridge, but the player
+must take the jump before it or the bridge is blown, which the harness has not managed; S06 waits for a way over the
+border fence (KNOWN_ISSUES).
+
+With the drivers' route links across bridges and the helicopters' flight in (CHANGELOG "routes3", "heli"), the
+runs above were re-tuned - the harness only, the game unchanged for them (CHANGELOG "land") - and win at 30 frames a
+second at: T02 11 min 16 s, T03 20 min 19 s, T04 15 min 52 s, T05 10 min 23 s, T06 17 min 24 s, T07 13 min 51 s,
+T08 6 min 5 s, T10 7 min 28 s, T11 11 min 39 s, T14 5 min 43 s, T15 5 min 41 s, T16 2 min 30 s, T17 6 min 46 s, A01
+10 min 7 s, S01 14 min 34 s, S02 9 min 6 s, S03 7 min 51 s, S07 3 min 16 s.
 
 **T14, T15, T16, T17 and A01** (training) are won the same way (`sh scripts/missions_t14_t17.sh <gamedir>`;
 CHANGELOG, "missions5"): 5 min 43 s, 5 min 42 s, 2 min 28 s, 8 min 53 s and 10 min 7 s. T16 needed shots that meet
@@ -131,7 +143,9 @@ run's aim had to move by one unit (above).
 **Game speed:** the original runs its game once per drawn frame with no frame limiter, and much of its logic is
 per frame, so on a fast machine it plays differently (mortars fall short, flame streams thicken; docs/DECOMP.md
 "Frame timing"). The port's `i76` runs the game in fixed 1/30 s ticks whatever the display's rate, and `i76sim` at
-its fixed `-fps`; the 30 is an assumption.
+its fixed `-fps`; the 30 is an assumption. `i76` draws a frame after each tick (the picture only changes with one),
+shown in step with the display, with the drawing shared over the processor's cores (`I76_THREADS=n` to choose); on
+a machine too slow for real time it plays slower rather than skip (at most four ticks a frame).
 
 **Barely run with a window:** `i76` and `i76view` are built against the real SDL3 (3.4) on every platform, and `i76`
 has been started with SDL's off-screen video and dummy audio drivers on Linux - it finds the game folder, loads T01
@@ -141,7 +155,7 @@ sound mix.
 
 **Not done yet:** most of the menu shell (`I76SHELL.DLL`), saving, multiplayer, the hand guns and
 specials, the flame stream's picture, the driver's hands in the cockpit, choosing and repairing parts between missions
-and the rest of the menus, and the drivers' routes across bridges. [Known issues](KNOWN_ISSUES.md) has the list and [Assumptions](ASSUMPTIONS.md) every placeholder.
+and the rest of the menus. [Known issues](KNOWN_ISSUES.md) has the list and [Assumptions](ASSUMPTIONS.md) every placeholder.
 
 ## System requirements
 
@@ -299,7 +313,7 @@ port's .cmp is its own (an original game's bookmarks are listed but cannot be lo
     src/combat  damage and weapons              src/proj   rockets, mortars, flames, droppers
     src/wreck   cars' insides, deaths, wrecks   src/sfx    placed sounds
     src/vsnd    tyres, horns, starter sounds    src/music  the CD music from a folder of WAVs
-    src/hud     dashboard, radar, notepad, map
+    src/hud     dashboard, radar, notepad, map  src/route  roads and bridge links for the drivers' routes
     src/fnt     bitmap fonts                    src/smk    Smacker decoder (shared with MW2-Port)
     tools/      i76 (game), i76sim (headless), i76view, i76shot, i76tool
     docs/DECOMP.md   what has been read out of I76.EXE, by address

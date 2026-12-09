@@ -36,10 +36,12 @@
  * 0x458030, not rebuilt) - the port takes it as always selected. The computer's drivers: 0x408ac0 (every frame,
  * from 0x401290) -> 0x4089d0 sets it (0x456810) for every turret of a car that is not the player's. The radar
  * target of a car is set only by the player's keys (0x481d00 -> 0x4218a0 / 0x421760 / 0x421540 / 0x421640) and by
- * the network (0x42ac90, 0x466980): in a single-player game a driver's car has none, so its turrets go back to rest
- * and stay there, and its aim test (0x413b10) sees the gun at rest - a turret car fights like one with a gun that
- * points ahead. The port's radar target is proj.c's: radar.c sets the player's from the radar keys (radar.h), the
- * harnesses any car's (proj_set_radar_target).
+ * the network (0x42ac90, 0x466980) - and (aimtests) every frame by 0x420170 for every other car: its driver's
+ * order target, the player's car for a class-8 object (ai_aim.h). The port holds 0x420170 back (i76sim -radars), so
+ * there a driver's turrets go back to rest and stay there, and its aim test (0x413b10) sees the gun at rest - a turret
+ * car fights like one with a gun that points ahead. The port's radar target is proj.c's: radar.c sets the player's
+ * from the radar keys (radar.h), ai_aim.c the other cars' (held back), the harnesses any car's
+ * (proj_set_radar_target).
  */
 #ifndef I76_TURRET_H
 #define I76_TURRET_H
@@ -53,6 +55,8 @@ typedef struct turret turret;
  * has no turret parts (the original then never turns it) */
 turret *turret_new(struct game *g, int ent, const char *gdf, const gdf_def *d, const float hard[12]);
 void    turret_free(turret *t);
+/* 0x455560's factor: the weapon's hit points over its type's (W+0xc / T+0x5c; 1 until set) */
+void    turret_wear(turret *t, float share);
 /* 0x455560 for one weapon, this frame: turn the gun (dt the frame's time); gun[12] gets the muzzle's frame in the
  * car (what combat.c fires from). Returns 1 when on target */
 int     turret_frame(struct game *g, turret *t, float dt, float gun[12]);

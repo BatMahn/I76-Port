@@ -123,6 +123,7 @@ typedef struct {
      * each surface type since it last looked (0x472360 -> 0x48e360, 0x42a5d0: the surface's damage per second) */
     int    fell;
     float  wear[8];
+    int    heli;              /* the port: a class-9 vehicle (heli.c), which 0x474eb0 / 0x474fb0 answer at once */
 } dyn_car;
 
 /* a car at rest: mass in kg, engine peak power in W; wheel positions in the car's space, front pair first */

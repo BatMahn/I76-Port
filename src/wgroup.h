@@ -30,8 +30,8 @@
  *
  * The driver's hand guns (groups 5 and 6, handgun.h): while a hand is not put away 0x4577c0 leaves groups 0 - 4 and
  * pulls the hand guns' triggers instead (wgroup_tick sets hand_path / hand_bits from handgun.c).
- * NOT rebuilt: the weapons' own hit points (0x42bf90 does not reach weapons in the port: every weapon counts as having them);
- * 0x409b70's block on firing (a driver flag, 0x505494).
+ * The weapons' hit points (W+0xc) are combat.c's, lowered by wreck.c's 0x42bf90 (components 10 - 16): a weapon at 0
+ * does not fire, clicks and is cycled away from. NOT rebuilt: 0x409b70's block on firing (a driver flag, 0x505494).
  */
 #ifndef I76_WGROUP_H
 #define I76_WGROUP_H

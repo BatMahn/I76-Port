@@ -29,6 +29,7 @@ struct turret {
     float gun[12];            /* the second class-63 part ("..GN") under it */
     float muzzle[12];         /* W+4 under the gun (0x486db0) */
     int   model_base, model_gun;   /* their models in the car's scene object, -1 none */
+    float wear;               /* W+0xc / T+0x5c (combat.c sets it each frame: turret_wear) */
 };
 
 static const float ident[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
@@ -126,6 +127,7 @@ turret *turret_new(game *g, int ent, const char *gdf, const gdf_def *d, const fl
     }
     if (base < 0 || gun < 0) { free(data); return NULL; }   /* 0x455560: fewer than three class-63 entities - never turned */
     turret *t = calloc(1, sizeof *t);
+    if (t) t->wear = 1.0f;
     if (!t) { free(data); return NULL; }
     t->ent = ent;
     t->pitch = !(d->family == 3 && d->index == 13);
@@ -156,6 +158,8 @@ turret *turret_new(game *g, int ent, const char *gdf, const gdf_def *d, const fl
 }
 
 void turret_free(turret *t) { free(t); }
+
+void turret_wear(turret *t, float share) { if (t) t->wear = share; }
 
 static float sign_of(float a) { return a == 0 ? 0.0f : a > 0 ? 1.0f : -1.0f; }
 
@@ -202,8 +206,8 @@ int turret_frame(game *g, turret *t, float dt, float out[12])
             for (int k = 0; k < 3; k++) v[k] *= r;
         }
     }
-    /* the frame's step: dt x (W+0xc / T+0x5c = 1: the weapons' wear is not rebuilt) x 1.5, x 6 for class 9 */
-    float rate = dt * 1.0f * (e->def->cls == 9 ? 6.0f : 1.5f);
+    /* the frame's step: dt x (W+0xc / T+0x5c: the weapon's hit points left, 0x455560) x 1.5, x 6 for class 9 */
+    float rate = dt * t->wear * (e->def->cls == 9 ? 6.0f : 1.5f);
     /* yaw */
     float h2 = v[2] * v[2] + v[0] * v[0], a = h2;
     if (h2 > 0.001f) a = atan2f(v[0], v[2]);

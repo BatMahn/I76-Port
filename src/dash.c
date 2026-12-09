@@ -1302,6 +1302,7 @@ void dash_draw(dash *d, game *g, swr_target *t, const swr_camera *cam, const hud
     d->hd = h;
     /* 0x435be0 sorts the parts' faces on their own and draws them after the world's (0x48d820): over everything */
     if (t->depth) memset(t->depth, 0, (size_t)t->w * (size_t)t->h * sizeof *t->depth);
+    swr_batch_begin(t);   /* perf: the dashboard's drawing kept and done at the end, in parts (swr.h) */
     mat car = m_from(e->right, e->up, e->fwd, e->pos);
     for (int i = 0; i < d->npart; i++) {
         const dash_part *p = &d->part[i];
@@ -1316,6 +1317,7 @@ void dash_draw(dash *d, game *g, swr_target *t, const swr_camera *cam, const hud
         w = m_mul(&w, &car);
         if (scene_draw_model(g->scn, t, cam, d->scene_id, "needle", w.r, w.u, w.f, w.p, NULL, NULL) >= 0) d->drawn++;
     }
+    swr_batch_end();
 }
 
 int dash_hud_screen(const dash *d, const game *g, int screen)
@@ -1359,4 +1361,10 @@ void dash_get_state(const dash *d, dash_state *o)
     o->mirror_on = d->mirror_on;
     o->mirror_drawn = d->mirror_drawn;
     o->controls_off = d->controls_off;
+}
+
+/* detail: 0x471060 - 0x4dd928 = (Rear Mirror, option 0x5e14dd, != 0); the part is hidden while it is off */
+void dash_mirror_option(dash *d, int option)
+{
+    if (d) d->mirror_on = d->mirror_part >= 0 && option != 0;
 }

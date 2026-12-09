@@ -11,6 +11,7 @@
 #include "geo.h"
 #include "light.h"
 #include "shadow.h"
+#include "scatter.h"
 
 typedef struct { float r[3], u[3], f[3], p[3]; } xf;   /* world = p + x r + y u + z f */
 
@@ -37,9 +38,22 @@ typedef struct {
     uint8_t    hidden;      /* entity flag bit 0: not drawn (0x42e2d0 / 0x42e320, light.c) */
     uint8_t    nswap;       /* debris.c: the part entity's texture-swap records (0x47bb20 / 0x47c200) */
     struct { char from[9], to[9]; } swap[6];
+    /* detail: the part's models by detail level (0x47dc70: the entity's names for its state, 16 bytes a level), from its
+     * column of the definition's part groups - group = gbase + level x nst + state (VGEO 4 states, SGEO 2, WGEO 2 by
+     * side); a level the definition has no group for, or names "NULL", has no model (nothing drawn) */
+    geo_model *dgeo[4];
+    const uint8_t *dfcol[4];
+    char     (*col)[9];  /* the part's name in every group of its table (NULL: no table - one model at every level) */
+    uint8_t  ngroups, nst, ndet, gbase, state;
+    /* perf: what scene_object_bounds last worked this model in with (bk_set: it did) */
+    const geo_model *bk_geo;
+    xf         bk_local;
+    uint8_t    bk_set, bk_out;
 } inst;
 
-typedef struct { int first, count; float pos[3]; xf at; int cls; } scene_obj;   /* at: the object's place (turret.c's models); cls: scene_object_class */
+typedef struct { int first, count; float pos[3]; xf at; int cls;   /* at: the object's place (turret.c's models); cls: scene_object_class */
+                 float lod[5]; int has_lod, det;   /* detail: lod the SDFC / VDFC ranges, det this frame's level */
+                 int bk_ok, bk_first, bk_count, bk_ret; float bk_centre[3], bk_radius; } scene_obj;   /* perf: scene_object_bounds' last answer */
 
 /* the headlight mask (VLOC 0x26, 0x4857d0): a child entity of the car at night, not one of the object's models */
 typedef struct { int obj; inst in; int on; } light_mask;
@@ -57,7 +71,7 @@ typedef struct {
     const uint8_t *pal, *tbl;
     float tplane[4], tmid[3];       /* facetree.h: the face's plane and middle in eye space */
 } bk_prim;
-typedef struct { int first, count, tree; } bk_rec;   /* tree: painted in the face tree's order (facetree.h) */
+typedef struct { int first, count, tree, culled; } bk_rec;   /* tree: painted in the face tree's order (facetree.h); culled: perf's object_outside */
 typedef struct { float key; int i; } bk_late;
 
 typedef struct { int x, z, level; } leaf;
@@ -121,6 +135,11 @@ struct scene {
     facetree_face *tf;         /* facetree.h: a tree record's faces */
     int    *tord, captf;
     int     tag;               /* the last swr_paint.tag handed out */
+    uint8_t opt[14];           /* detail: the options 0x5e14d0 (I76PLYR.DEF +0x40; scene_set_detail) */
+    scatter *scat;             /* detail: the ground scatter (0x42edc0) of the mission's backdrop */
+    const tex_image *skyc_of;  /* perf: scene_sky_colour's last answer, for this sky and palette */
+    float   cull_ay;           /* perf: focal x width / height, the picture's top and bottom sides (object_outside) */
+    uint8_t skyc_pal[768], skyc[3];
 };
 
 static void xf_dir(const xf *m, const float v[3], float o[3])
@@ -329,8 +348,21 @@ scene *scene_new(i76fs *fs, const msn_mission *m)
         s->far = 600;
     }
     light_init(&s->lights, s->day);
+    /* detail: preset row 3 of 0x4daf38 until scene_set_detail (I76PLYR.DEF) says otherwise */
+    static const uint8_t preset3[14] = { 5, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 3, 1 };
+    scene_set_detail(s, preset3);
+    if (m) s->scat = scatter_new(fs, m);
     return s;
 }
+
+void scene_set_detail(scene *s, const uint8_t detail[14])
+{
+    memcpy(s->opt, detail, sizeof s->opt);
+    /* 0x403360: the camera's far distance, WRLD +298 (0x4a8470) with the option on, else 150 */
+    s->far = !s->opt[10] ? 150.0f : s->msn && s->msn->view ? (float)s->msn->view : 600.0f;
+}
+
+int scene_object_detail(const scene *s, int id) { return id >= 0 && id < s->nobj ? s->obj[id].det : -1; }
 
 int scene_set_palette(scene *s, const char *act)
 {
@@ -372,6 +404,8 @@ void scene_free(scene *s)
     for (int i = 0; i < s->nvtf; i++) free(s->vtfs[i]);
     free(s->vtfs);
     tex_free(s->sky);
+    for (int i = 0; i < s->n; i++) free(s->in[i].col);   /* detail */
+    scatter_free(s->scat);
     free(s->in);
     free(s->obj);
     free(s->mask);
@@ -436,7 +470,47 @@ static int place(scene *s, geo_model *g, const uint8_t *fcol, const xf *local, c
         in->rec_cls = rec->cls;
     }
     inst_bounds(in);
+    for (int d = 0; d < 4; d++) { in->dgeo[d] = g; in->dfcol[d] = fcol; }   /* detail: until inst_column gives the levels */
     return 0;
+}
+
+/* ---- detail: a part's models by detail level ---- */
+static int no_model(const char *n) { return !n || !n[0] || ((n[0] | 32) == 'n' && (n[1] | 32) == 'u' && (n[2] | 32) == 'l' && (n[3] | 32) == 'l' && !n[4]); }
+/* 0x47dc70's names for the part's state: level d is group gbase + d x nst + state */
+static void inst_levels(scene *s, inst *in)
+{
+    for (int d = 0; d < 4; d++) {
+        int g = in->gbase + d * in->nst + in->state;
+        const char *n = d < in->ndet && g < in->ngroups ? in->col[g] : NULL;
+        in->dgeo[d] = no_model(n) ? NULL : get_geo(s, n);
+        in->dfcol[d] = in->dgeo[d] ? get_fcol(s, n, in->dgeo[d]) : NULL;
+    }
+    in->dgeo[0] = in->geo;   /* level 0 is what the part's state set (place, scene_part_model / state) */
+    in->dfcol[0] = in->fcol;
+}
+/* the part's column of its table: VGEO (7, 4) - nst 4, levels 0 .. 3 (level 4, group 16, is the cockpit's, dash.c);
+ * SGEO (3, 2) - nst 2, levels 0 .. 2 (level 3 has no names: 0x47d700 leaves them empty); WGEO - nst 2, levels 0 .. 3
+ * from the side's first group */
+static void inst_column(scene *s, inst *in, const def_parts *tab, int i, int nst, int ndet, int gbase)
+{
+    in->col = malloc((size_t)tab->ngroups * sizeof *in->col);
+    if (!in->col) return;
+    for (int g = 0; g < tab->ngroups; g++) snprintf(in->col[g], sizeof in->col[g], "%s", tab->part[(size_t)g * (size_t)tab->nparts + (size_t)i].name);
+    in->ngroups = (uint8_t)(tab->ngroups < 255 ? tab->ngroups : 255);
+    in->nst = (uint8_t)nst;
+    in->ndet = (uint8_t)ndet;
+    in->gbase = (uint8_t)gbase;
+    in->state = 0;
+    inst_levels(s, in);
+}
+/* scene_part_model / scene_part_state named the part's new model: the state is the group (at level 0) that names it;
+ * a name the column does not have (or none) is taken at every level */
+static void inst_state(scene *s, inst *in, const char *name)
+{
+    if (in->col && !no_model(name))
+        for (int st = 0; st < in->nst; st++)
+            if (in->gbase + st < in->ngroups && !strcmp(in->col[in->gbase + st], name)) { in->state = (uint8_t)st; inst_levels(s, in); return; }
+    for (int d = 0; d < 4; d++) { in->dgeo[d] = in->geo; in->dfcol[d] = in->fcol; }
 }
 
 /* one group of a part table: each part's transform through its parent chain ("world" = the object) */
@@ -464,6 +538,10 @@ static int place_group(scene *s, const def_parts *tab, int group, const xf *base
         geo_model *g = get_geo(s, p[i].name);
         if (g && !place(s, g, get_fcol(s, p[i].name, g), &m, object, vtf, sdf ? &p[i] : NULL)) {
             placed++;
+            /* detail: SGEO groups (3, 2), VGEO (7, 4), a wheel's WGEO from its side's group */
+            if (sdf) inst_column(s, &s->in[s->n - 1], tab, i, 2, 3, 0);
+            else if (!base) inst_column(s, &s->in[s->n - 1], tab, i, 4, 4, 0);
+            else inst_column(s, &s->in[s->n - 1], tab, i, 2, 4, group);
             s->in[s->n - 1].part = group == 0 ? i : -1;
             /* light.c: a VDF body part of class 71 / 72 (0x485ac0 -> vehicle +0x3a0 / +0x3a4) and what hangs under it */
             if (vtf && !base) s->in[s->n - 1].light_cls = (uint8_t)lc;
@@ -504,6 +582,7 @@ int scene_add(scene *s, const char *name, int vehicle, const float right[3], con
     size_t len = 0;
     xf object = xf_from(right, up, fwd, pos);
     int placed = -1, first = s->n;
+    float lod[5] = { 0, 0, 0, 0, 0 };   /* detail: the definition's ranges */
     snprintf(file, sizeof file, "%s%s", name, vehicle ? ".vcf" : ".sdf");
     uint8_t *d = i76fs_read(s->fs, file, &len);
     if (!d) return -1;
@@ -511,6 +590,7 @@ int scene_add(scene *s, const char *name, int vehicle, const float right[3], con
         sdf_def sdf;
         if (!sdf_load(d, len, &sdf)) {
             placed = place_group(s, &sdf.geo, 0, NULL, &object, NULL, 1);
+            memcpy(lod, sdf.lod, sizeof lod);
             sdf_free(&sdf);
         }
     } else {
@@ -533,6 +613,7 @@ int scene_add(scene *s, const char *name, int vehicle, const float right[3], con
                 }
                 free(d3);
                 placed = place_group(s, &vdf.geo, 0, NULL, &object, vtf, 0);
+                memcpy(lod, vdf.lod, sizeof lod);
                 add_mask(s, d2, l2, &object);
                 /* wheels: locations 0,1 take the front definition, 2,3 the middle, 4,5 the rear; the first of each
                  * pair is on +x and takes the WDF's first (right) group, the second its ninth (left) */
@@ -567,6 +648,12 @@ int scene_add(scene *s, const char *name, int vehicle, const float right[3], con
     memcpy(s->obj[s->nobj].pos, pos, sizeof s->obj[s->nobj].pos);
     s->obj[s->nobj].at = object;
     s->obj[s->nobj].cls = 0;
+    /* detail: 0x423d30 keeps the five ranges at world-list +0x1c and sets +0x30 when the loader had them (0x4944e0 /
+     * 0x4856b0 always do) */
+    memcpy(s->obj[s->nobj].lod, lod, sizeof lod);
+    s->obj[s->nobj].has_lod = 1;
+    s->obj[s->nobj].det = 0;
+    s->obj[s->nobj].bk_ok = 0;
     /* 0x429210: a car starts with its lights on (+0x454 bit 0x40) by night; 0x42d660 (every frame, light.c) shows
      * the class 71 parts and the mask while they are on, the class 72 parts only under braking */
     int id = s->nobj++;
@@ -640,7 +727,41 @@ int scene_add_mission_objects(scene *s)
     return failed;
 }
 
+static int object_bounds(const scene *s, int id, float centre[3], float *radius);
+
+/* perf: the bounds depend only on the object's models - each one's model, place in the object and flag bit 0 - so
+ * the last answer is given again while those are as they were (the box was worked out from every vertex each time,
+ * twice a frame for every object drawn, and by the collisions) */
 int scene_object_bounds(const scene *s, int id, float centre[3], float *radius)
+{
+    if (id < 0 || id >= s->nobj || s->obj[id].count < 1) return -1;
+    scene_obj *o = &((scene *)s)->obj[id];
+    int same = o->bk_ok && o->bk_first == o->first && o->bk_count == o->count;
+    for (int i = o->first; same && i < o->first + o->count; i++) {
+        const inst *in = &s->in[i];
+        same = in->bk_set && in->bk_geo == in->geo && in->bk_out == (in->has_rec && (in->rec_flags & 1)) &&
+               !memcmp(&in->bk_local, &in->local, sizeof in->local);
+    }
+    if (!same) {
+        o->bk_ret = object_bounds(s, id, o->bk_centre, &o->bk_radius);
+        o->bk_ok = 1;
+        o->bk_first = o->first;
+        o->bk_count = o->count;
+        for (int i = o->first; i < o->first + o->count; i++) {
+            inst *in = &((scene *)s)->in[i];
+            in->bk_set = 1;
+            in->bk_geo = in->geo;
+            in->bk_out = in->has_rec && (in->rec_flags & 1);
+            in->bk_local = in->local;
+        }
+    }
+    if (o->bk_ret) return o->bk_ret;
+    memcpy(centre, o->bk_centre, sizeof o->bk_centre);
+    *radius = o->bk_radius;
+    return 0;
+}
+
+static int object_bounds(const scene *s, int id, float centre[3], float *radius)
 {
     /* 0x42eb90 / 0x42e9f0: the box round every vertex of the object's models, its middle, and the farthest
      * vertex from that middle. Parts with flag bit 0 are left out (0x42ec00, 0x42ea90) */
@@ -797,8 +918,8 @@ static void subdivide(scene *s, const quad_pass *q, int x, int z, int level)
         s->capleaf = cap;
     }
     s->leaves[s->nleaf++] = (leaf){ x, z, level };
-    for (int j = 0; j < size; j++)
-        for (int i = 0; i < size; i++) s->lvl[(size_t)(z - q->z0 + j) * (size_t)q->w + (size_t)(x - q->x0 + i)] = (int8_t)level;
+    for (int j = 0; j < size; j++)   /* perf: a row of the leaf at once */
+        memset(s->lvl + (size_t)(z - q->z0 + j) * (size_t)q->w + (size_t)(x - q->x0), level, (size_t)size);
 }
 
 static int level_at(const scene *s, const quad_pass *q, int x, int z)
@@ -856,7 +977,8 @@ static void draw_terrain(scene *s, swr_target *t, const swr_camera *c, float rad
     q.w = x1 - q.x0 > z1 - q.z0 ? x1 - q.x0 : z1 - q.z0;
     q.camx = c->pos[0] / MSN_CELL_SIZE;
     q.camz = c->pos[2] / MSN_CELL_SIZE;
-    q.k = c->focal * LOD_K;    /* 0x48e8d0: |focal| / half the picture's width x 0x4eb0d0 */
+    /* 0x48e8d0: |focal| / half the picture's width x 0x4eb0d0 (detail: 0x48e300 by Terrain Resolution 0x5e14d7) */
+    q.k = c->focal * (s->opt[7] == 0 ? 6.4f : s->opt[7] == 2 ? LOD_K : 16.0f);
     size_t need = (size_t)q.w * (size_t)q.w;
     if (need > s->caplvl) {
         int8_t *p = realloc(s->lvl, need);
@@ -884,7 +1006,8 @@ static void draw_terrain(scene *s, swr_target *t, const swr_camera *c, float rad
         float step = 0.0625f * (float)size;
         paint.tex = s->ground[slot < 2 ? slot : 2];
         paint.edge = 0.125f * (float)size <= 1.00001f;
-        if (!paint.tex) continue;
+        if (!s->opt[0xb]) { paint.tex = NULL; paint.colour = 180; }   /* detail: 0x48f7b0, flat colour 180 (kind 0xe8: 0x43ea00) */
+        else if (!paint.tex) continue;
         swr_vertex ring[8];
         int have[8];
         for (int k = 0; k < 8; k++) {
@@ -1054,13 +1177,13 @@ static void draw_sky(scene *s, swr_target *t, const swr_camera *c)
  * camera's far distance deep below the lowest ground drawn (0x5e30f0, from 0x492090). What is left is palette index
  * 0xef (the argument 0x407550 passes) through the LUM, its shade falling from 1 at the corner nearest the ground line
  * to 0 at the top line (kind 9, 0x43ecd0). It goes down first and everything else is painted over it */
-static void draw_band(scene *s, swr_target *t, const swr_camera *c, float lowest)
+static void draw_band(scene *s, swr_target *t, const swr_camera *c, float lowest, float above)
 {
     if (!s->have_lum) return;
     float half = (float)t->w * 0.5f, f = c->focal * half;
     /* the up component of the ray through pixel (x, y) at unit depth: ay x + by y + cy */
     float ax = c->right[1] / f, ay = -c->up[1] / f, a0 = c->fwd[1] - c->right[1] * half / f + c->up[1] * (float)t->h * 0.5f / f;
-    float top = 130.0f / 600.0f, bottom = (lowest - c->pos[1]) / s->far;
+    float top = above / 600.0f, bottom = (lowest - c->pos[1]) / s->far;   /* detail: above the eye 130, or 80 with the clouds off */
     /* the corners of the clipped region: the lowest ray of the polygon (the rectangle cut by both lines) */
     float px[16], py[16], qx[16], qy[16];
     int n = 4, m;
@@ -1091,15 +1214,25 @@ static void draw_band(scene *s, swr_target *t, const swr_camera *c, float lowest
     }
     float scale = vp - top;   /* the shade is (v - top) / (vp - top) */
     if (scale >= 0) return;
+    swr_band(t, ax, ay, a0, bottom, top, scale, 0xef, s->lum, s->pal);   /* perf: swr.c's, so it can go in the batch */
+}
+
+/* detail: 0x407b40's way 1 (the clouds off): 0x407780 cuts the picture by the trace of the level plane 50 over the
+ * eye at the sky camera's far distance (600) and keeps what is above it, drawn with kind 8 (0x43ea00: flat) in
+ * palette index 0xef at shade 0 through the LUM; the band (0x4080d0) then goes from 80 over the eye. Only where
+ * nothing has been drawn, as the sky square */
+static void draw_sky_flat(scene *s, swr_target *t, const swr_camera *c)
+{
+    if (!s->have_lum) return;
+    float half = (float)t->w * 0.5f, f = c->focal * half;
+    float ax = c->right[1] / f, ay = -c->up[1] / f, a0 = c->fwd[1] - c->right[1] * half / f + c->up[1] * (float)t->h * 0.5f / f;
+    float line = 50.0f / 600.0f;
+    int idx = s->lum[(size_t)swr_lum_row(0.0f) << 8 | 0xef];
     for (int y = 0; y < t->h; y++)
         for (int x = 0; x < t->w; x++) {
             float v = ax * ((float)x + 0.5f) + ay * ((float)y + 0.5f) + a0;
-            if (!(v > bottom && v < top)) continue;
-            if (t->depth[(size_t)y * (size_t)t->w + (size_t)x] != 0) continue;
-            float sh = (v - top) / scale;
-            sh = sh > 1 ? 1 : sh < 0 ? 0 : sh;
             size_t at = (size_t)y * (size_t)t->w + (size_t)x;
-            int idx = s->lum[(size_t)swr_lum_row(sh) << 8 | 0xef];
+            if (!(v > line) || t->depth[at] != 0) continue;
             memcpy(t->rgb + at * 3, s->pal + idx * 3, 3);
             t->index[at] = (uint8_t)idx;
         }
@@ -1120,10 +1253,16 @@ static void draw_sun(scene *s, swr_target *t, const swr_camera *c)
 int scene_sky_colour(const scene *s, uint8_t rgb[3])
 {
     if (!s->sky || !s->sky->w || !s->sky->h) return -1;
+    /* perf: the average is kept until the sky or the palette changes (it was worked out every frame) */
+    scene *w = (scene *)s;
+    if (w->skyc_of == s->sky && !memcmp(w->skyc_pal, s->pal, sizeof s->pal)) { memcpy(rgb, w->skyc, 3); return 0; }
     unsigned long sum[3] = { 0, 0, 0 }, n = (unsigned long)s->sky->w * (unsigned long)s->sky->h;
     for (unsigned long i = 0; i < n; i++)
         for (int k = 0; k < 3; k++) sum[k] += s->pal[s->sky->pix[i] * 3 + k];
     for (int k = 0; k < 3; k++) rgb[k] = (uint8_t)(sum[k] / n);
+    w->skyc_of = s->sky;
+    memcpy(w->skyc_pal, s->pal, sizeof s->pal);
+    memcpy(w->skyc, rgb, 3);
     return 0;
 }
 
@@ -1156,7 +1295,7 @@ static int grow(void **p, int *cap, int need, size_t size)
 static int rec_begin(scene *s)
 {
     if (grow((void **)&s->br, &s->capbr, s->nbr + 1, sizeof *s->br)) return -1;
-    s->br[s->nbr] = (bk_rec){ s->nbp, 0, 0 };
+    s->br[s->nbr] = (bk_rec){ s->nbp, 0, 0, 0 };
     return s->nbr++;
 }
 
@@ -1209,6 +1348,10 @@ static void paint_rec(void *ctx, int user, int type)
     const bk_rec *r = &s->br[user];
     int nl = 0;
     (void)type;
+    if (r->culled) {   /* perf: a world object wholly off the picture - nothing to paint, but its face tree's tag goes by */
+        s->tag = s->tag >= 3 && s->tag < 255 ? s->tag + 1 : 3;
+        return;
+    }
     if (r->tree && r->count > 0 && !grow((void **)&s->tf, &s->captf, r->count, sizeof *s->tf)) {
         /* a world object (0x4356f0): its faces in the face tree's order, each over the record's own pixels without the
          * depth test (the original has none); the depth buffer still stands between it and the other records */
@@ -1272,7 +1415,7 @@ static int sphere_add(scene *s, const swr_camera *c, int r, int type, const floa
 {
     float d[3] = { centre[0] - c->pos[0], centre[1] - c->pos[1], centre[2] - c->pos[2] };
     float z = dot3(d, c->fwd), key = given ? *given : z - radius;
-    if (!s->br[r].count || bucket_add_sphere(s->bk, type, key, dot3(d, c->right), z, radius, r)) { rec_drop(s, r); return -1; }
+    if ((!s->br[r].count && !s->br[r].culled) || bucket_add_sphere(s->bk, type, key, dot3(d, c->right), z, radius, r)) { rec_drop(s, r); return -1; }
     return 0;
 }
 
@@ -1378,6 +1521,40 @@ static void draw_model(scene *s, swr_target *t, const swr_camera *c, const inst 
     rec_drop(s, r);
 }
 
+/* perf: is the model's sphere wholly beyond one side of the picture (the planes through the eye and the picture's
+ * edges: x focal + z = 0 and y focal w / h + z = 0, left, right, top and bottom), with room to spare (1% of its radius
+ * and 0.05)? Then no face of it reaches a pixel: everything drawn lies within the sphere, and the near plane's
+ * clipping only cuts the faces down */
+static int object_outside(const scene *s, const swr_camera *c, const inst *in)
+{
+    float d[3] = { in->centre[0] - c->pos[0], in->centre[1] - c->pos[1], in->centre[2] - c->pos[2] };
+    float ex = dot3(d, c->right), ey = dot3(d, c->up), ez = dot3(d, c->fwd);
+    float ax = c->focal, ay = s->cull_ay, r = in->radius * 1.01f + 0.05f;
+    if (!(ax > 0 && ay > 0 && r > 0 && isfinite(ex) && isfinite(ey) && isfinite(ez))) return 0;
+    float nx = sqrtf(ax * ax + 1.0f), ny = sqrtf(ay * ay + 1.0f);
+    return ax * ex + ez < -r * nx || ez - ax * ex < -r * nx || ay * ey + ez < -r * ny || ez - ay * ey < -r * ny;
+}
+
+/* detail: 0x424b90 (0x424d52 .. 0x424dd7 for a holder's children, 0x425065 .. for the others): the level an object of
+ * the world list is drawn at, from its sphere's middle in view space (z), its radius r (+0x10) and the ranges
+ * (+0x1c): d = z x (1 / camera +8, the projection's scale in pixels); with Object Detail on (0x5e14d9) the first k
+ * of 0 .. 2 whose range x d is below r, else 3; with it off, 3 for the classes of 0x42e640 (1, 7, 9) and 2 or 3
+ * (range 2) for the rest. An object without ranges (+0x30 = 0) is drawn at 0 */
+static int object_detail(const scene *s, const swr_target *t, const swr_camera *c, int o, const float w[3], float br)
+{
+    const scene_obj *ob = &s->obj[o];
+    if (!ob->has_lod) return 0;
+    float d = depth_of(c, w) * (1.0f / (c->focal * (float)t->w * 0.5f));
+    if (s->opt[9]) {
+        for (int k = 0; k < 3; k++)
+            if (ob->lod[k] * d < br) return k;
+        return 3;
+    }
+    int cls = ob->cls, vehicle = ob->count > 0 && s->in[ob->first].vtf;
+    if (cls ? cls == 1 || cls == 7 || cls == 9 : vehicle) return 3;
+    return ob->lod[2] * d < br ? 2 : 3;
+}
+
 /* one object of the world list (0x424b90): its models into one record (type 6), by its sphere (0x42eb90 / 0x42e9f0,
  * scene_object_bounds); *key gets the record's key, -1 if nothing of it is drawn */
 static int object_record(scene *s, const swr_camera *c, int o, float radius, float *key)
@@ -1389,15 +1566,33 @@ static int object_record(scene *s, const swr_camera *c, int o, float radius, flo
     int r = rec_begin(s);
     if (r < 0) return -1;
     s->cur = r;
-    for (int i = s->obj[o].first; i < s->obj[o].first + s->obj[o].count; i++) {
-        const inst *in = &s->in[i];
-        if (!in->geo || in->hidden) continue;   /* wreck.c: a destroyed part whose new state has no model */
-        float d[3] = { in->centre[0] - c->pos[0], in->centre[1] - c->pos[1], in->centre[2] - c->pos[2] };
-        float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        if (dist - in->radius > radius) continue;
-        if (d[0] * c->fwd[0] + d[1] * c->fwd[1] + d[2] * c->fwd[2] < -in->radius) continue;
-        model_faces(s, r, c, in);
-    }
+    /* perf: when every model that would be drawn lies wholly beyond one side of the picture, none of their faces can
+     * reach a pixel - the record is filed as before (its key, its bucket, its place in the tag sequence) but its faces
+     * are not worked out (only whether it has any, as model_faces would add them: 3 to 16 corners) */
+    int outside = 1, faces = 0;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = s->obj[o].first; i < s->obj[o].first + s->obj[o].count; i++) {
+            const inst *in = &s->in[i];
+            if (!in->geo || in->hidden) continue;   /* wreck.c: a destroyed part whose new state has no model */
+            float d[3] = { in->centre[0] - c->pos[0], in->centre[1] - c->pos[1], in->centre[2] - c->pos[2] };
+            float dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (dist - in->radius > radius) continue;
+            if (d[0] * c->fwd[0] + d[1] * c->fwd[1] + d[2] * c->fwd[2] < -in->radius) continue;
+            /* detail: the model of the object's level (0x4356f0 -> 0x47dc70(part, record +0x30)); none: nothing */
+            inst at = *in;
+            at.geo = in->dgeo[s->obj[o].det & 3];
+            at.fcol = in->dfcol[s->obj[o].det & 3];
+            if (!at.geo) continue;
+            if (pass == 0) {
+                if (outside && !object_outside(s, c, &at)) outside = 0;
+                for (int f = 0; outside && !faces && f < at.geo->nface; f++)
+                    faces = at.geo->face[f].corners >= 3 && at.geo->face[f].corners <= 16;
+                continue;
+            }
+            if (outside) break;
+            model_faces(s, r, c, &at);
+        }
+    if (outside && faces) s->br[r].culled = 1;
     *key = depth_of(c, w) - br;
     s->br[r].tree = 1;   /* 0x48ccd0 -> 0x4356f0: painted through the face tree */
     return sphere_add(s, c, r, BUCKET_WORLD, w, br, NULL);
@@ -1479,7 +1674,13 @@ static void shadow_record(scene *s, const swr_target *t, const swr_camera *c, in
     float l[3];
     shadow_light(l, s->day, s->light, s->strength, &s->lights, s->msn, w);
     int heli = s->obj[o].cls == 9;   /* 0x4a3c20: the class-9 path, 0x4a3a80 */
-    for (int i = s->obj[o].first; i < s->obj[o].first + s->obj[o].count; i++) shadow_part(s, r, c, &s->in[i], l, heli);
+    /* detail: the record's +0x30 - 3 with Shadow Detail Low (0x5e14d6 = 1), else the object's own level */
+    int det = s->opt[6] == 1 ? 3 : s->obj[o].det & 3;
+    for (int i = s->obj[o].first; i < s->obj[o].first + s->obj[o].count; i++) {
+        inst at = s->in[i];
+        at.geo = s->in[i].dgeo[det];
+        shadow_part(s, r, c, &at, l, heli);
+    }
     /* the headlight mask is a child of the car (0x4857d0 -> 0x493c90): shown only while the lights are on */
     for (int k = 0; k < s->nmask; k++)
         if (s->mask[k].obj == o && s->mask[k].on) shadow_part(s, r, c, &s->mask[k].in, l, heli);
@@ -1507,10 +1708,13 @@ static void mask_record(scene *s, const swr_camera *c, const light_mask *k, floa
 void scene_draw(scene *s, swr_target *t, const swr_camera *c, float radius)
 {
     float lowest = 0;
+    if (radius > s->far) radius = s->far;   /* detail: nothing beyond the camera's far distance (0x403360, Visibility Range) */
     /* 0x407550: the terrain (0x48e8d0), the roads (0x491180), the objects and the headlight masks (0x424b90) and the
      * effects and smoke go into the depth buckets (0x48db50); the sky, its band and the sun are drawn at once, and
      * 0x48d820 paints the buckets far to near over them. With no terrain the range is 0x48e8d0's: -300 .. 900 */
     if (!s->bk && !(s->bk = bucket_new())) return;
+    swr_batch_begin(t);   /* perf: the drawing kept and done at the end, in parts (swr.h) */
+    s->cull_ay = c->focal * (float)t->w / (float)(t->h > 0 ? t->h : 1);
     s->nbp = s->nbv = s->nbr = 0;
     s->collect = 1;
     s->bmax = -1e30f;
@@ -1519,6 +1723,14 @@ void scene_draw(scene *s, swr_target *t, const swr_camera *c, float radius)
     if (s->bmax > -1e29f) bucket_range(s->bk, -300.0f, s->bmax + 300.0f);   /* 0x492090: the deepest vertex + 300 */
     if (s->msn && s->msn->nroad) draw_roads(s, t, c, radius);
     if (!s->day) light_frame(&s->lights, c, t->w, t->h, s->far);   /* 0x43a4d0 */
+    /* detail: each object's level for this frame (0x424b90, before its shadows and its record) */
+    for (int o = 0; o < s->nobj; o++) {
+        float bc[3], br, w[3];
+        s->obj[o].det = 0;
+        if (scene_object_bounds(s, o, bc, &br)) continue;
+        xf_point(&s->obj[o].at, bc, w);
+        s->obj[o].det = object_detail(s, t, c, o, w, br);
+    }
     /* the shadows (option 0x5e14d6 on, shadow.h): 0x407550 -> 0x439390 clears the bitmap; 0x424b90 files list B's
      * shadows (type 11), then list A's (type 3: 0x42e640's classes 1, 7, 9), before the objects themselves */
     size_t px = (size_t)t->w * (size_t)t->h;
@@ -1526,7 +1738,7 @@ void scene_draw(scene *s, swr_target *t, const swr_camera *c, float radius)
         uint8_t *q = realloc(s->once, px);
         if (q) { s->once = q; s->caponce = px; }
     }
-    if (s->once && px <= s->caponce) {
+    if (s->once && px <= s->caponce && s->opt[6]) {   /* detail: 0x407550 / 0x424b90 only with 0x5e14d6 on */
         memset(s->once, 0, px);
         for (int pass = 0; pass < 2; pass++)
             for (int o = 0; o < s->nobj; o++) {
@@ -1538,7 +1750,7 @@ void scene_draw(scene *s, swr_target *t, const swr_camera *c, float radius)
     }
     /* the world list: the structures (and the rest that are not vehicles, 0x42e640) first, then the cockpit's own
      * car's mask (key -5), then the vehicles, then their masks (0x42e570 - by night only, 0x43a090) */
-    if (grow((void **)&s->okey, &s->capokey, s->nobj + 1, sizeof *s->okey)) { s->collect = 0; return; }
+    if (grow((void **)&s->okey, &s->capokey, s->nobj + 1, sizeof *s->okey)) { s->collect = 0; swr_batch_end(); return; }
     for (int pass = 0; pass < 2; pass++) {
         for (int o = 0; o < s->nobj; o++) {
             int vehicle = s->obj[o].count > 0 && s->in[s->obj[o].first].vtf;
@@ -1555,21 +1767,31 @@ void scene_draw(scene *s, swr_target *t, const swr_camera *c, float radius)
     for (int k = 0; k < s->nmask; k++)
         if (s->mask[k].on && s->mask[k].obj != s->hidden && s->okey[s->mask[k].obj] < 1e29f && !mask_culled(&s->mask[k].in, c, radius))
             mask_record(s, c, &s->mask[k], s->okey[s->mask[k].obj]);
+    /* detail: the ground scatter (0x42edc0, type 4) with Terrain Detail on (0x5e14d2) */
+    if (s->scat && s->opt[2]) scatter_draw(s->scat, s, t, c);
     /* fx.c: the effects (scene_draw_effect, type 7), the flying pieces (scene_draw_model, type 6) and the smoke
      * (scene_draw_smoke, type 9) */
     if (s->overlay) s->overlay(s->overlay_ctx, t, c, radius);
     s->collect = 0;
     if (s->msn) {
-        draw_sky(s, t, c);
-        draw_band(s, t, c, lowest);
-        draw_sun(s, t, c);
+        /* detail: 0x407b40's way 2 with the clouds on (0x5e14d1); way 1 without them - or without the sky texture
+         * (0x407a10 loads it only with the option on) */
+        if (s->opt[1] && s->sky) {
+            draw_sky(s, t, c);
+            draw_band(s, t, c, lowest, 130.0f);
+            draw_sun(s, t, c);
+        } else {
+            draw_sky_flat(s, t, c);
+            draw_band(s, t, c, lowest, 80.0f);
+        }
     }
     s->pt = t;
     s->pc = c;
-    memset(t->layer, 0, (size_t)t->w * (size_t)t->h);
+    swr_clear_layer(t);
     swr_painter(1);
     bucket_paint(s->bk, paint_rec, s);
     swr_painter(0);
+    swr_batch_end();
     s->nbp = s->nbv = s->nbr = 0;
 }
 
@@ -1642,6 +1864,7 @@ int scene_part_model(scene *s, int id, int k, const char *name)
     in->geo = g;
     in->fcol = g ? get_fcol(s, name, g) : NULL;
     inst_bounds(in);
+    inst_state(s, in, name);   /* detail */
     return 0;
 }
 
@@ -1654,6 +1877,7 @@ int scene_part_state(scene *s, int id, int k, const char *name)
     in->geo = g;
     in->fcol = g ? get_fcol(s, name, g) : NULL;
     inst_bounds(in);
+    inst_state(s, in, name);   /* detail */
     return 0;
 }
 
@@ -1766,4 +1990,66 @@ void scene_draw_smoke(scene *s, swr_target *t, float x0, float y0, float x1, flo
     float x[4] = { x0, x1, x1, x0 }, z[4];
     for (int k = 0; k < 4; k++) z[k] = 1.0f / iz;
     if (bucket_add_poly(s->bk, BUCKET_SMOKE, 1.0f / iz, x, z, 4, r)) rec_drop(s, r);
+}
+
+/* detail: 0x42edc0's model (scatter.h) - P's depth not over 120 (`jg` on the float's bits: a negative depth passes) and
+ * a sphere of radius 2 in view (0x43d180); the vertices through the model's rows, the shades 0x43aa90 gives each
+ * vertex normal, and every face filed alone as a type-4 polygon by its deepest corner: its corner k takes the k-th
+ * shade (0x42f1f7 walks the shade array with the corner, not by the corner's normal), its kind 0x4d6078[flag 0 x 8 +
+ * flag 1] (masked by the entity's +0x14, -1 from 0x41f320), its texture 0x47c320's or its colour (+8) */
+int scene_draw_scatter(scene *s, swr_target *t, const swr_camera *c, const char *model, const float r[3], const float u[3],
+                       const float f[3], const float p[3])
+{
+    if (!s->collect) return -1;
+    geo_model *g = get_geo(s, model);
+    if (!g) return -1;
+    float d[3] = { p[0] - c->pos[0], p[1] - c->pos[1], p[2] - c->pos[2] };
+    float e[3] = { dot3(d, c->right), dot3(d, c->up), dot3(d, c->fwd) };
+    if (e[2] > 120.0f || !sphere_seen(c, t, s->far, e, 2.0f / 1.1f)) return -1;   /* sphere_seen takes the radius x 1.1 */
+    const uint8_t *fcol = get_fcol(s, model, g);
+    xf m = xf_from(r, u, f, p);
+    if (!s->day) light_pick(&s->lights, p);
+    for (int fi = 0; fi < g->nface; fi++) {
+        const geo_face *gf = &g->face[fi];
+        if (gf->corners > 16 || gf->corners < 3) continue;
+        swr_vertex v[16];
+        float x[16], z[16], key = -1e30f;
+        for (int k = 0; k < gf->corners; k++) {
+            xf_point(&m, g->pos + gf->corner[k].vertex * 3, v[k].p);
+            v[k].u = gf->corner[k].u;
+            v[k].v = gf->corner[k].v;
+            /* the k-th shade: vertex normal k at vertex k (0x43aa90 lights the model's normals in order) */
+            float n[3] = { 0, 0, 0 }, vk[3];
+            int kk = k < g->nvert ? k : g->nvert - 1;
+            xf_point(&m, g->pos + kk * 3, vk);
+            xf_dir(&m, g->nrm + kk * 3, n);
+            v[k].i = model_shade(s, vk, n, depth_of(c, vk));
+            float dd[3] = { v[k].p[0] - c->pos[0], v[k].p[1] - c->pos[1], v[k].p[2] - c->pos[2] };
+            x[k] = dot3(dd, c->right);
+            z[k] = dot3(dd, c->fwd);
+            if (z[k] > key) key = z[k];
+        }
+        /* as model_faces: the kind by the first two flag bytes; a texture that does not load: untextured */
+        const char *tn = gf->texture;
+        tex_image *tex = tn[0] && !(tn[0] == 'v' && tn[2] == ' ') ? get_tex(s, tn) : NULL;
+        int f0 = gf->flags[0], f1 = gf->flags[1];
+        swr_paint q = { .tex = tex, .pal = s->pal, .colour = fcol ? fcol[fi] : 0, .key = tex && (f1 & 4) ? 255 : -1,
+                        .edge = tex && !(f1 & 2), .gouraud = f0 != 4 };
+        q.lum = s->have_lum && !(tex && f0 == 4) ? s->lum : NULL;
+        int rr = rec_begin(s);
+        if (rr < 0) return -1;
+        rec_poly(s, rr, c, v, gf->corners, &q, 0);
+        if (bucket_add_poly(s->bk, 4, key, x, z, gf->corners, rr)) rec_drop(s, rr);   /* bucket.h type 4: 0x42edc0 */
+    }
+    return 0;
+}
+
+/* detail: Monitor Brightness (0x5e14dc). 0x43c1e0 (from 0x401290) fills 0x5ada50 + 256 x level, levels 1 .. 10, with
+ * ftol(255 x (j / 255) ^ (1 / g)) for g = 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.5; 0x43c170 / 0x43c2d0 put
+ * every palette colour handed to the display through the level's row (0 or over 10: level 3) */
+void scene_brightness(int level, uint8_t lut[256])
+{
+    static const double gam[10] = { 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.5 };
+    if (level < 1 || level > 10) level = 3;
+    for (int j = 0; j < 256; j++) lut[j] = (uint8_t)(int)(pow(j * 0.00392156862745098, 1.0 / gam[level - 1]) * 255.0);
 }

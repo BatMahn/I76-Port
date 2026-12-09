@@ -128,19 +128,41 @@ i76fs *i76fs_open(const char *gamedir, char *err, size_t errn)
         snprintf(err, errn, "%s: encrypted or unsupported ZFS (key %08x)", path, (unsigned)key);
         goto fail;
     }
+    /* sweep: the archive's length, to refuse a damaged or partly copied one here with a message (a directory block
+     * cut short was read past what fread filled; an entry past the end failed later as a missing file) */
+    long flen = !fseek(fs->zfs, 0, SEEK_END) ? ftell(fs->zfs) : -1;
+    if (flen < 0) { snprintf(err, errn, "%s cannot be read", path); goto fail; }
     uint8_t *buf = malloc(4 + (size_t)perdir * 36);
-    if (!buf) goto fail;
-    while (dir && (uint32_t)fs->n < total) {
-        if (fseek(fs->zfs, (long)dir, SEEK_SET) || fread(buf, 1, 4 + (size_t)perdir * 36, fs->zfs) < 40) break;
+    uint32_t *seen = malloc(4096 * sizeof *seen);   /* the first 4096 blocks' places: a block met again is a loop */
+    if (!buf || !seen) { free(buf); free(seen); goto fail; }
+    for (uint32_t blocks = 0; dir && (uint32_t)fs->n < total; blocks++) {
+        size_t want = 4 + (size_t)perdir * 36;
+        int again = 0;
+        for (uint32_t k = 0; k < blocks && k < 4096 && !again; k++) again = seen[k] == dir;
+        if (blocks < 4096) seen[blocks] = dir;
+        if (again || blocks > total || (unsigned long)dir + want > (unsigned long)flen || fseek(fs->zfs, (long)dir, SEEK_SET) ||
+            fread(buf, 1, want, fs->zfs) != want) {
+            free(seen);
+            snprintf(err, errn, "%s is damaged or incomplete (its directory is cut short or loops) - copy it from the CD again", path);
+            free(buf);
+            goto fail;
+        }
         for (uint32_t i = 0; i < perdir && (uint32_t)fs->n < total; i++) {
             const uint8_t *e = buf + 4 + i * 36;
             char name[17];
             memcpy(name, e, 16);
             name[16] = 0;
-            if (name[0] && add(fs, name, rd32(e + 16), rd32(e + 24), 0)) { free(buf); goto fail; }
+            if (name[0] && (unsigned long long)rd32(e + 16) + rd32(e + 24) > (unsigned long long)flen) {
+                snprintf(err, errn, "%s is damaged or incomplete (%s lies past its end) - copy it from the CD again", path, name);
+                free(seen);
+                free(buf);
+                goto fail;
+            }
+            if (name[0] && add(fs, name, rd32(e + 16), rd32(e + 24), 0)) { free(seen); free(buf); goto fail; }
         }
         dir = rd32(buf);
     }
+    free(seen);
     free(buf);
     if ((uint32_t)fs->n != total) {
         snprintf(err, errn, "%s: directory lists %d of %u files", path, fs->n, (unsigned)total);
@@ -148,7 +170,7 @@ i76fs *i76fs_open(const char *gamedir, char *err, size_t errn)
     }
     /* PAK members, through each PIX index */
     int nz = fs->n;
-    fs->sorted = malloc((size_t)nz * sizeof *fs->sorted);
+    fs->sorted = malloc((size_t)nz * sizeof *fs->sorted + 1);
     if (!fs->sorted) goto fail;
     resort(fs);
     for (int i = 0; i < nz; i++) {
@@ -175,7 +197,7 @@ i76fs *i76fs_open(const char *gamedir, char *err, size_t errn)
         }
         free(txt);
     }
-    int *s = realloc(fs->sorted, (size_t)fs->n * sizeof *s);
+    int *s = realloc(fs->sorted, (size_t)fs->n * sizeof *s + 1);
     if (!s) goto fail;
     fs->sorted = s;
     resort(fs);

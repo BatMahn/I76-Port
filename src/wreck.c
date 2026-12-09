@@ -16,8 +16,10 @@
 #include "debris.h"
 #include "game.h"
 #include "ground.h"
+#include "special.h"
 
-#define NSLOT    10          /* the slots rebuilt: wheels 0 .. 5, driver 6, engine 7, suspension 8, brakes 9 */
+#define NSLOT    10          /* the slots kept here: wheels 0 .. 5, driver 6, engine 7, suspension 8, brakes 9 */
+#define NALL     20          /* +0x3a8's slots: also weapons 10 .. 16 (combat.c) and add-ons 17 .. 19 (special.c) */
 #define TABLE    251         /* 0x573490 .. 0x57387c */
 #define FLAG_DEAD 0x20u
 
@@ -89,6 +91,7 @@ static void car_setup(game *g, wreck_sys *w, int i)
     vdf_def vdf;
     cdf_def cdf;
     int have_vdf = 0, have_cdf = 0, player = i == g->player;
+    special_car_made(g, i);   /* 0x4294e0 -> 0x471df0: the blower and the heated seats (special.c) */
     wc->car = 1;
     snprintf(file, sizeof file, "%s.vcf", g->ent[i].def->name);
     uint8_t *d = i76fs_read(g->fs, file, &len), *d2 = NULL, *d3 = NULL;
@@ -129,14 +132,36 @@ static void car_setup(game *g, wreck_sys *w, int i)
         wc->c[s].hp_max = wc->c[s].hp;
     }
     /* 0x4294e0: the regions' lists, in this order; slots 0, 1, 4, 5 and 6 .. 9 go in whether fitted or not (an
-     * empty pick is drawn again); 2 and 3 only when slot 3 is fitted. Weapons (10 .. 15, by hardpoint: 0x455140) and
-     * add-ons (17, 18: a random region) are not rebuilt; then -1 in every region, and twice more at the top */
+     * empty pick is drawn again); 2 and 3 only when slot 3 is fitted. Then the weapons (10 .. 15, by their group:
+     * 0x455140) and the add-ons (17, 18: a random region each); then -1 in every region, and twice more at the top */
     static const struct { int slot, mask; } order[] = { { 0, 9 }, { 1, 3 }, { 4, 0x30 }, { 5, 0x24 }, { 2, 0x10 }, { 3, 4 },
                                                          { 6, 0x40 }, { 7, 0xb }, { 8, 0x3f }, { 9, 0x3f } };
     for (size_t k = 0; k < sizeof order / sizeof order[0]; k++) {
         if ((order[k].slot == 2 || order[k].slot == 3) && !wc->c[3].cls) continue;
         for (int r = 0; r < 7; r++)
             if (order[k].mask & (1 << r)) wc->list[r][wc->count[r]++] = order[k].slot;
+    }
+    for (int s = 10; s < 16; s++) {
+        int hp, hp_max, a, b, mask = 0;
+        float x;
+        if (!combat_weapon_comp(g, i, s - 10, &hp, &hp_max, &a, &b, &x)) continue;   /* an empty slot (0x455140: 3) */
+        /* the group's +0xc (b) 3: every region; b 1: by the hardpoint's x (0x67 left, 0x79 right, else 0x7f);
+         * otherwise by its +8 (a, the table 0x429c38): 1 front 3 / 9 / 1, 2 back 0x24 / 0x30 / 0x20 (0x20 always for
+         * b 4), 3 0x10, 4 4, others none ("fldz; fcomp x": x < 0 the first, x > 0 the second) */
+        if (b == 3) mask = 0x7f;
+        else if (b == 1) mask = x < 0 ? 0x67 : x > 0 ? 0x79 : 0x7f;
+        else if (a == 1) mask = x < 0 ? 3 : x > 0 ? 9 : 1;
+        else if (a == 2) mask = b == 4 ? 0x20 : x < 0 ? 0x24 : x > 0 ? 0x30 : 0x20;
+        else if (a == 3) mask = 0x10;
+        else if (a == 4) mask = 4;
+        for (int r = 0; r < 7; r++)
+            if (mask & (1 << r)) wc->list[r][wc->count[r]++] = s;
+    }
+    for (int s = 17; s < 19; s++) {
+        int hp, hp_max;
+        if (!special_slot(g, i, s - 17, &hp, &hp_max)) continue;
+        int r = wrand(w) % 7;                    /* rand() % 7: one region */
+        wc->list[r][wc->count[r]++] = s;
     }
     for (int r = 0; r < 7; r++) wc->list[r][wc->count[r]++] = -1;
     for (int r = 0; r < 2; r++) wc->list[6][wc->count[6]++] = -1;
@@ -327,21 +352,46 @@ static int comp_damage(game *g, int ent, wcomp *c, dmg_info *D)
     return 0;
 }
 
-/* 0x42d0a0: the share of all component hit points left */
-static double comp_share(const wcar *wc)
+/* a slot of +0x3a8 as 0x42bf90 / 0x42d0a0 see it: filled or not, its hit points and maximum (the tables 0x42c434 /
+ * 0x42c474 by class: 20, 21, 23 +0 / +4; 22, 30 +4 / +8; 24 (add-on) +8 / +0xc; 50 (weapon) 0x456890 / 0x4568d0) */
+static int slot_get(game *g, int ent, const wcar *wc, int s, int *hp, int *hp_max)
+{
+    *hp = *hp_max = 0;
+    if (s < 0) return 0;
+    if (s < NSLOT) {
+        if (!wc->c[s].cls) return 0;
+        *hp = wc->c[s].hp;
+        *hp_max = wc->c[s].hp_max;
+        return 1;
+    }
+    if (s < 17) {
+        int a, b;
+        float x;
+        return combat_weapon_comp(g, ent, s - 10, hp, hp_max, &a, &b, &x);
+    }
+    if (s < NALL) return special_slot(g, ent, s - 17, hp, hp_max);
+    return 0;
+}
+
+/* 0x42d0a0: the share of all component hit points left (slots 0 - 19) */
+static double comp_share(game *g, int ent, const wcar *wc)
 {
     long have = 0, most = 0;
-    for (int s = 0; s < NSLOT; s++) {
-        have += wc->c[s].hp;
-        most += wc->c[s].hp_max;
+    for (int s = 0; s < NALL; s++) {
+        int hp, hp_max;
+        if (!slot_get(g, ent, wc, s, &hp, &hp_max)) continue;
+        have += hp;
+        most += hp_max;
     }
+    /* (fild / fild / fdivp: 0 / 0 would be a NaN; every car has its driver) */
     return most ? (double)have / (double)most : 0;
 }
 
 static const char *slot_name(int s)
 {
-    static const char *const n[NSLOT] = { "wheel FR", "wheel FL", "wheel MR", "wheel ML", "wheel RR", "wheel RL", "driver", "engine", "suspension", "brakes" };
-    return s >= 0 && s < NSLOT ? n[s] : "?";
+    static const char *const n[NALL] = { "wheel FR", "wheel FL", "wheel MR", "wheel ML", "wheel RR", "wheel RL", "driver", "engine", "suspension", "brakes",
+                                         "weapon 1", "weapon 2", "weapon 3", "weapon 4", "weapon 5", "weapon 6", "weapon 7", "add-on 1", "add-on 2", "add-on 3" };
+    return s >= 0 && s < NALL ? n[s] : "?";
 }
 
 /* 0x42bf90: one blow to the components of a region. Returns what is left of it (0: nothing goes on) */
@@ -349,8 +399,14 @@ static int comp_hit(game *g, int ent, int region, dmg_info *D, int may_kill, flo
 {
     wreck_sys *w = g->wreck;
     wcar *wc = &w->car[ent];
-    int slot;
-    /* (add-ons of class 9 that turn one blow in ten aside, 0x42d920 / 0x42d940: not rebuilt, none fitted) */
+    int slot, hp, hp_max;
+    /* add-ons of class 9 (cup holders) that 0x42d940 allows: rand() % 100 < 10 turns the blow aside (special.c) */
+    if (special_cup_holders(g, ent) && wrand(w) % 100 < 10) {
+        D->types = 0;
+        special_turned(g, ent);
+        if (w->trace) printf("  [%6.2f] %s: region %d, the cup holders turn the blow aside\n", g->time, g->ent[ent].def->name, region);
+        return 0;
+    }
     if ((D->extra & 1) && health < 33.0f) {
         /* the hand gun against a car in poor health: at the driver */
         slot = 6;
@@ -359,23 +415,31 @@ static int comp_hit(game *g, int ent, int region, dmg_info *D, int may_kill, flo
         for (;;) {
             slot = wc->list[region][wrand(w) % wc->count[region]];
             if (slot == -1) { D->types = 0; return 0; }
-            if (wc->c[slot].cls && slot != 6) break;
+            if (slot_get(g, ent, wc, slot, &hp, &hp_max) && slot != 6) break;
         }
     }
-    wcomp *c = &wc->c[slot];
-    if (c->cls && c->hp) {
-        int before = c->hp, sum0 = counted(D), gone = comp_damage(g, ent, c, D);
-        if (c->cls == C_WHEEL) debris_wheel(g, ent, slot, c->hp, c->hp_max);   /* 0x42bf90 -> 0x42c4b0 (debris.c) */
+    int filled = slot_get(g, ent, wc, slot, &hp, &hp_max);
+    if (filled && hp) {
+        /* 0x425df0: the class's damage function - 0x42f380 ... for the car's own parts, 0x456110 for a weapon,
+         * 0x42d8a0 for an add-on */
+        int before = hp, sum0 = counted(D), gone;
+        if (slot < NSLOT) {
+            wcomp *c = &wc->c[slot];
+            gone = comp_damage(g, ent, c, D);
+            if (c->cls == C_WHEEL) debris_wheel(g, ent, slot, c->hp, c->hp_max);   /* 0x42bf90 -> 0x42c4b0 (debris.c) */
+        } else if (slot < 17) gone = combat_weapon_damage(g, ent, slot - 10, D);
+        else gone = special_damage(g, ent, slot - 17, D);
+        slot_get(g, ent, wc, slot, &hp, &hp_max);
         if (w->trace)
             printf("  [%6.2f] %s: region %d, %s takes %d: %d -> %d of %d%s\n", g->time, g->ent[ent].def->name, region, slot_name(slot),
-                   sum0 - counted(D), before, c->hp, c->hp_max, gone ? " (destroyed)" : "");
+                   slot >= 17 ? before - hp : sum0 - counted(D), before, hp, hp_max, gone ? " (destroyed)" : "");
         return gone ? counted(D) : 0;
     }
     if (may_kill) {
         /* a component already destroyed: the roll that kills the car */
         float most = ent == g->player ? 0.1f : 2.5f;
         int sum = counted(D), r = wrand(w) % 100;
-        double share = comp_share(wc);
+        double share = comp_share(g, ent, wc);
         if (w->trace)
             printf("  [%6.2f] %s: region %d, %s is gone: %d x %.1f against roll %d x share %.3f\n", g->time, g->ent[ent].def->name, region,
                    slot_name(slot), sum, (double)most, r, share);
@@ -384,8 +448,8 @@ static int comp_hit(game *g, int ent, int region, dmg_info *D, int may_kill, flo
             return 0;
         }
     }
-    /* it soaks a quarter of its hit points from the blow */
-    unsigned v = c->cls ? (unsigned)(c->hp_max >> 2) : 0;
+    /* it soaks a quarter of its hit points from the blow (sar: the maximum >> 2) */
+    unsigned v = filled ? (unsigned)(hp_max >> 2) : 0;
     for (int k = 0; k < 4; k++) {
         if (!(D->types & (1u << k))) continue;
         if (v < (unsigned)D->amount[k]) { D->amount[k] -= (int32_t)v; return 0; }
@@ -393,6 +457,26 @@ static int comp_hit(game *g, int ent, int region, dmg_info *D, int may_kill, flo
         D->amount[k] = 0;
     }
     return counted(D);
+}
+
+int wreck_component_hit(game *g, int ent, int slot, int amount)
+{
+    wreck_sys *w = g->wreck;
+    int hp, hp_max, gone = 0;
+    if (!w || ent < 0 || ent >= w->n || !w->car[ent].car || !slot_get(g, ent, &w->car[ent], slot, &hp, &hp_max) || !hp) return 0;
+    dmg_info D;
+    memset(&D, 0, sizeof D);
+    D.attacker = -1;
+    D.types = 1;
+    D.amount[0] = amount;
+    if (slot < NSLOT) gone = comp_damage(g, ent, &w->car[ent].c[slot], &D);
+    else if (slot < 17) gone = combat_weapon_damage(g, ent, slot - 10, &D);
+    else gone = special_damage(g, ent, slot - 17, &D);
+    int now, most;
+    slot_get(g, ent, &w->car[ent], slot, &now, &most);
+    if (w->trace) printf("  [%6.2f] %s: (harness) %s takes %d: %d -> %d of %d%s\n", g->time, g->ent[ent].def->name, slot_name(slot), amount, hp, now, most,
+                         gone ? " (destroyed)" : "");
+    return gone;
 }
 
 static const float spin_table[4][3] = {   /* 0x4a66b8 */
@@ -470,6 +554,7 @@ void wreck_destroy_vehicle(game *g, int ent)
 {
     if (!g->wreck || ent < 0 || ent >= g->nent || !g->ent[ent].has_car) return;
     dyn_car *c = &g->ent[ent].car;
+    if (g->ent[ent].def->cls == 9) { c->throttle = -1.0f; return; }   /* 0x42b790 is class 1's only; 0x40b110's throttle -1 */
     if (c->flags & 0x8020) return;               /* 0x42b790 */
     c->flags |= FLAG_DEAD;
     car_died(g, ent);                             /* 0x429eb0 without damage */

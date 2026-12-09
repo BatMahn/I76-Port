@@ -945,6 +945,7 @@ float dyn_grip_sum(const dyn_car *c) { return sum_grip(c); }
  * (0x42b810) and hands back dir itself; the port always searches */
 float dyn_max_throttle(dyn_car *c, const dyn_world *w, float dir)
 {
+    if (c->heli) return dir;                       /* 0x474ecc: class 9 hands back its argument (heli.c) */
     float cur = dir * 0.5f, step = cur, best = 0;
     for (int i = 0; i < 6; i++) {
         int spin = 0;
@@ -965,6 +966,7 @@ float dyn_max_steer(const dyn_car *c, const dyn_world *w)
 {
     float sum = sum_grip(c), flat = sum * 7.84f;
     float hold = friction(c, w) * c->load * c->suspension * sum * 0.25f, r;
+    if (c->heli) return 1.0f;                      /* 0x474fe5: class 9 (heli.c) */
     if (c->speed < 0.0001f) return 1.0f;
     float turn = c->turn * c->speed * c->speed;
     r = turn > flat ? hold / flat : hold / turn;

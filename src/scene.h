@@ -2,8 +2,9 @@
  * scene.h - a mission as drawable things: the terrain, the roads, and every object's models placed in the world
  * (structures from their .SDF, vehicles from .VCF -> .VDF / .VTF / .WDF), with model and texture caches.
  *
- * What it draws is each object's first part group: full detail, intact (detail levels and damage states are not
- * implemented). Colours go through the mission's palette and LUM table as I76.EXE's span drawers do: the terrain as
+ * What it draws is each object's parts at the detail level 0x424b90 picks for it each frame (the "detail" work:
+ * scene_set_detail's options, the SDFC / VDFC ranges, each part's names by level and state, 0x47dc70) - damage states
+ * come from wreck.c / debris.c. Colours go through the mission's palette and LUM table as I76.EXE's span drawers do: the terrain as
  * 0x48e8d0's quadtree with its three detail textures, the roads with their .RTM textures, the sky square, the band
  * under it and the sun or moon (0x407b40), models lit per vertex (0x43aa90; by night with light.c's lights) with
  * texel 255 transparent where the face asks for it, translucent faces through the mission's .TBL (0x434a40 ->
@@ -99,6 +100,22 @@ const geo_model *scene_model(scene *s, const char *name);
 const uint8_t *scene_palette(const scene *s);
 int scene_draw_effect(scene *s, swr_target *t, const swr_camera *c, const char *model, const float r[3], const float u[3],
                       const float f[3], const float p[3], const char *from, const char *to);
+/* detail: the options as I76.EXE keeps them at 0x5e14d0 (I76PLYR.DEF +0x40, bookmark.h): +1 clouds (0x407a10 / 0x407b40), +2
+ * the ground scatter (scatter.h), +6 shadows (0 off, 1 at detail 3, 2 at the object's level), +7 terrain resolution
+ * (0x48e300: the quadtree's 6.4 / 16 / 40), +9 object detail (0x424b90's levels), +0xa visibility range (0x403360:
+ * the camera's far distance 150 when 0, else WRLD +298), +0xb terrain textures (0x48f7b0 when 0: flat colour 180).
+ * Without a call the scene has preset row 3 of 0x4daf38 (0x44e260 on any machine the port runs on). They take effect
+ * from the next scene_draw, as the in-game menu's handlers (0x44c7a0 ..) make them take effect at once */
+void scene_set_detail(scene *s, const uint8_t detail[14]);
+/* Monitor Brightness (+0xc): the display's table for a level (0x43c1e0; 0 or over 10 is level 3, the identity) - every
+ * colour the screen shows goes through it (0x43c2d0) */
+void scene_brightness(int level, uint8_t lut[256]);
+/* the level (0 .. 3) object id was drawn at in the last scene_draw */
+int  scene_object_detail(const scene *s, int id);
+/* scatter.c: one model at a place, each of its faces its own depth-bucket polygon of type 4 by its deepest corner
+ * (0x42edc0); only while scene_draw collects. -1 when the place is more than 120 deep or out of view (radius 2) */
+int  scene_draw_scatter(scene *s, swr_target *t, const swr_camera *c, const char *model, const float r[3], const float u[3],
+                        const float f[3], const float p[3]);
 /* fx.c: a smoke particle as swr_sprite_tbl draws it; from the overlay it goes into scene_draw's depth buckets */
 void scene_draw_smoke(scene *s, swr_target *t, float x0, float y0, float x1, float y1, float iz, const tex_image *tex,
                       const uint8_t *pal, const uint8_t *tbl);

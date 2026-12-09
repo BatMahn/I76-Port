@@ -47,6 +47,7 @@ struct sfx_sys {
     sobj     o[OBJECTS];
     unsigned seq;
     int      voices, level_sfx, level_other;
+    int      music_level;            /* detail: 0x5e14de for music.c (-1: music.c's own) */
     float    lpos[3], lright[3], lvel[3];
     int      listener;               /* the listener has been placed this frame */
     float    vtable[101];            /* 0x5e2cc0 */
@@ -64,6 +65,7 @@ sfx_sys *sfx_new(void)
     s->voices = 8;          /* 0x44d660: 0x5e14e1 = 8 -> 0x467100 -> device +0x10 */
     s->level_sfx = 5;       /* 0x5e14df = 5 -> device +0x14 (category 2) */
     s->level_other = 10;    /* 0x5e14e0 = 10 -> device +0x18 (category 4: the radio) */
+    s->music_level = -1;
     /* 0x467170: [0] = -10000, [i] = 100 / ln 2 x ln(i / 100) x 4 */
     s->vtable[0] = -10000.0f;
     for (int i = 1; i <= 100; i++) s->vtable[i] = (float)(100.0 / log(2.0) * log(i * 0.01) * 4.0);
@@ -569,3 +571,19 @@ void sfx_frame(game *g, float dt)
         }
     }
 }
+
+/* detail: I76PLYR.DEF's sound bytes as I76.EXE applies them when the in-game menu closes (0x44b9c0) and at the start:
+ * 0x467100(channels) -> device +0x10, 0x4671d0(-1, -1, -1) - each level from 0x5e14de / df / e0, 1 counting as 0 -
+ * music to 0x478a90, effects to device +0x14, voice (the radio) to +0x18 */
+void sfx_set_levels(struct game *g, const uint8_t audio[6])
+{
+    sfx_sys *s = g ? g->sfx : NULL;
+    if (!s) return;
+    s->voices = audio[3];
+    s->level_sfx = audio[1] == 1 ? 0 : audio[1];
+    s->level_other = audio[2] == 1 ? 0 : audio[2];
+    s->music_level = audio[0];
+    music *m = g->sound ? snd_music(g->sound) : NULL;
+    if (m) music_set_level(m, audio[0]);   /* 0x478a90 (level 1 is silence there) */
+}
+int sfx_music_level(const struct game *g) { return g && g->sfx ? g->sfx->music_level : -1; }

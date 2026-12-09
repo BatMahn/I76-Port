@@ -33,6 +33,10 @@
  *   its .VCF's WEPN chunks) from t0 to t1 seconds.
  * -release t0 t1: with -chase, hand the car to the keys from t0 to t1 seconds (then the chase goes on).
  * -combat: every delivery of damage (and proj.c's explosions and flame burns).
+ * -radars: the computer cars' radar targets (ai_aim.c, 0x420170 - held back from the game): their turrets track and
+ *   their radar missiles home.
+ * -hurt "t:slot:amount ...": (specials2) at t seconds a type-1 blow of that amount to the player's component slot
+ *   (0x42bf90's slots: 10 - 16 the .VCF's weapons, 17 - 19 the add-ons; wreck.c's damage function for the slot).
  * -wreck: every blow to a car's components, deaths, falls, destroyed parts and knocked signs (wreck.c), and each
  *   car's component hit points at the end.
  * -aim x z d: once released, the keys drive the car to within d of the point (x, z), turn it to face the point and
@@ -55,8 +59,8 @@
  * -viapass r: a -via point the car misses by more than 12 units also counts as passed once the car is beyond it (past
  *   the line through it square to the leg from the point before) and within r of it - so a missed point at a sharp
  *   bend is not circled back to.
- * -viapath name n: after the -via points, the points of the script path of that name, n times over (at 20 units a
- *   second) - laps of a race track, say.
+ * -viapath name n[:speed]: after the -via points, the points of the script path of that name, n times over (at 20
+ *   units a second, or speed) - laps of a race track, say.
  * -aimat "name,name,..." d: as -aim, at the nearest of these script entities still alive, followed as they move;
  *   "a,b;c,d": groups taken in turn, the next only once none of the one before is left.
  * -aimspeed v: the -aim / -aimat gunner closes in at up to v units a second (default 8) - to run down a car that
@@ -71,6 +75,15 @@
  *   within gap of it and a quarter of the distance beyond the gap faster than it farther out; -aimfire weapons while pointed within 0.05 of it.
  * -holdfire h: -pursue's -aimfire weapons are held once the target's health (combat_health, 0x40aae0) is below h - to
  *   disable a car without killing it.
+ *   A negative gap leads instead (t0913): the keys overtake the target 5 to one side and keep -gap ahead of it along
+ *   its heading, matching its speed, and the -aimfire weapons fire while it is behind within the cone (a weapon
+ *   that faces backwards: the Piranha's gas launcher in T09).
+ * -aimcone a: (also a stage action) the angle within which -aimfire / -pursue fire (default 0.05 radians).
+ * -aimtest: (also a stage action) each -aimfire weapon of the -aim / -aimat gunner fires only while its shot - a
+ *   straight line from the muzzle at the GDF's speed for at most its life, the mark's motion taken out - would go
+ *   through the box of the car nearest the mark (combat_sweep). With none of the -aimat marks left the gunner holds
+ *   fire (before t0913 it kept firing at its own place).
+ * stage action "aimsafe d": as -aimsafe (d 0: only -aimclear).
  * -stage "cond[@delay]; action; action ...": (repeatable) stages taken in turn: once the condition holds ("at t", "obj n"
  *   done, "dead name,name,...", "near x z r") and the delay is over, the actions replace the keys' orders: "via
  *   x:z[:v] ...", "aimat names d", "aim x z d", "aimfire mask", "aimrange r", "aimground", "aimclear", "aimlead v", "holdfire h", "pursue name v gap", "attack names" (the
@@ -85,6 +98,10 @@
  * -aimfirst: -aimat takes the first of its names still alive (in the list's order) instead of the nearest.
  * -aimfire mask: hold the triggers of the weapons in mask (as -fire) while the -aim / -aimat gunner points within
  *   0.05 radians of its mark and is within 200 units of it (-aimrange r: within r) - to spend the ammunition on shots that can hit.
+ * -detail hex: the 14 option bytes (I76PLYR.DEF +0x40, one hex digit each: resolution, clouds, ground scatter, roads,
+ *   -, -, shadows, terrain resolution, 3D dashboard, object detail, visibility, terrain textures, brightness, rear
+ *   mirror) over what I76PLYR.DEF (or preset 3) gave; with frames, each prints scene_draw's processor time and how
+ *   many objects were drawn at each detail level (the "detail" work).
  * -view "[t:]spec ...": the original's camera views (dash.h) from t seconds on: "cockpit" (the in-car view with the
  *   3D dashboard), "2d" (the in-car view with the 2D gauges), "chase" (PRESET_VIEW_2), "binoculars"
  *   (toggle_binoculars), a GAMEKEY.MAP name ("PRESET_VIEW_1" ... "PRESET_VIEW_12", "TOGGLE_REARVIEW") or a code
@@ -103,6 +120,8 @@
  * -melee "player-car opponent ...": a melee map's cars (melee.h; definition names, e.g. "vppirna1 vgoon1 vcpolic1"),
  *   as the shell's melee set-up hands them over; without it the set-up's defaults. -chase / -attack also take a car's
  *   definition name, for the melee maps (no script entities).
+ * -hurt name t amount: at t seconds a blow of that amount (damage type 1) to the script entity of that name, through
+ *   its class's damage function - to see a helicopter (heli.h) go down.
  * -place t x z: at t seconds the player's car is put down at rest at (x, z) on the ground, facing +z (a test aid: to
  *   reach a melee map's regen points, which lie on structures the test drivers cannot find their way onto).
  */
@@ -112,6 +131,7 @@
 #include <string.h>
 
 #include "../src/ai.h"
+#include "../src/ai_aim.h"
 #include "../src/dash.h"
 #include "../src/debris.h"
 #include "../src/fx.h"
@@ -122,9 +142,14 @@
 #include "../src/proj.h"
 #include "../src/shell.h"
 #include "../src/radar.h"
+#include "../src/heli.h"
 #include "../src/hands.h"
 #include "../src/radarcam.h"
 #include "../src/special.h"
+#include "../src/bookmark.h"
+#include "../src/scene.h"
+#include "../src/sfx.h"
+#include <time.h>
 
 /* -radar: the first car of that definition name, or the player's */
 static int car_named(const game *g, const char *name)
@@ -201,6 +226,21 @@ static void shell_melee_hand(shell *sh, int melee_set)
     printf("shell: melee - %s against %d opponents\n", player, n);
 }
 
+/* -wreck: a car's weapons as components (W+0xc of T+0x5c) and its add-ons (class, hit points, uses, running) */
+static void print_equipment(game *g, int k)
+{
+    int hp, hpm, a, b, n = 0;
+    float x;
+    printf("  %-10s equipment:", "");
+    for (int j = 0; j < 7; j++)
+        if (combat_weapon_comp(g, k, j, &hp, &hpm, &a, &b, &x)) printf(" weapon %d %d/%d", j + 1, hp, hpm), n++;
+    const special_set *ss = special_peek(g, k);
+    for (int j = 0; ss && j < ss->n; j++)
+        printf(" add-on %d class %d %d/%d uses %d%s", j + 1, ss->cls[j], ss->hp[j], ss->hp_max[j], ss->uses[j], ss->running[j] ? " running" : ""), n++;
+    if (ss && ss->turned) printf(" (cup holders turned %d blows aside)", ss->turned);
+    printf("%s\n", n ? "" : " none");
+}
+
 int main(int argc, char **argv)
 {
     char err[300] = "";
@@ -217,6 +257,9 @@ int main(int argc, char **argv)
     float look_d = 12.0f;
     float release = -1, release_end = 1e30f, aim_x = 0, aim_z = 0, aim_d = 0;
     float place_t = -1, place_x = 0, place_z = 0;
+    float hurt_t = -1;              /* -hurt: a blow of hurt_amount (type 1) to the script entity hurt_name at hurt_t */
+    int hurt_amount = 0;
+    const char *hurt_name = NULL;
     float anykey_t = -1;   /* -anykey t: a key goes down at t seconds (the script's isKeypress: skipping an intro) */
     int melee_set = 0;
     int chase_ent = -1, ctrace = 0, wtrace = 0;
@@ -235,7 +278,9 @@ int main(int argc, char **argv)
     const char *via = NULL, *aimat = NULL, *viapath = NULL;
     const char *pursue = NULL;   /* -pursue name speed gap: the keys drive after that script entity (missions4) */
     float aim_range = 200;   /* -aimrange r: the -aimfire weapons are held beyond r (default 200) */
-    float pursue_v = 40, pursue_gap = 10, hold_fire = 0;   /* -holdfire h: -pursue holds fire once its target's health is below h */
+    float pursue_v = 40, pursue_gap = 10, hold_fire = 0, aim_cone = 0.05f;   /* -aimcone a: the -aimfire angle (t0913) */
+    int no_mark = 0;   /* -aimat with none of its marks left: no fire (t0913; it fired at the car's own place) */
+    int aim_test = 0;   /* -aimtest: each -aimfire weapon only while its shot would meet the mark's car (t0913) */   /* -holdfire h: -pursue holds fire once its target's health is below h */
     float trail[512][2];         /* -pursue: where the target has been (every 0.25 s), followed in turn */
     int ntrail = 0, trail_at = 0;
     float trail_next = 0;
@@ -247,6 +292,7 @@ int main(int argc, char **argv)
     int then_obj = 0;
     float then_delay = 0, then_at = -1;
     int viapath_n = 0;
+    float viapath_speed = 20.0f;   /* -viapath name n:speed */
     float via_from = 0;   /* -viafrom t: the -via points only from t seconds on (-aim / -aimat before) */
     float via_damp = 0, via_yaw = 0;   /* -viadamp d: the -via driver steers on err - d x the yaw rate */
     float via_pass = 0;   /* -viapass r: a -via point is also passed once the car is beyond it (along the leg to it) within r */
@@ -260,9 +306,14 @@ int main(int argc, char **argv)
     const char *radar_car = NULL, *radar_target = NULL, *gdf_file[4], *arm_gdf = NULL;
     int arm_slot = -1;
     float kill_at = -1;
+    const char *hurt = NULL;   /* -hurt "t:slot:amount ..." */
+    unsigned hurt_done = 0;
     int gdf_slot[4], ngdf = 0, nbind = 0;
     const char *bind_fn[4], *bind_key[4];
     FILE *wav = NULL;
+    const char *detail_arg = NULL;
+    double draw_ms = 0;   /* detail: scene_draw's time over the frames written */
+    int draw_n = 0;
     long wav_frames = 0, loud = 0;
     for (int i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "-drive") && i + 1 < argc) drive = argv[++i];
@@ -284,6 +335,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-ram")) ram = 1;
         else if (!strncmp(argv[i], "-ram@", 5)) ram_from = (float)atof(argv[i] + 5);
         else if (!strcmp(argv[i], "-fps") && i + 1 < argc) fps = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "-detail") && i + 1 < argc) detail_arg = argv[++i];   /* detail: the 14 option bytes as hex digits */
         else if (!strcmp(argv[i], "-watch") && i + 1 < argc) watch = argv[++i];
         else if (!strcmp(argv[i], "-watchfine")) watch_fine = 1;
         else if ((!strcmp(argv[i], "-chase") || !strcmp(argv[i], "-attack") || !strcmp(argv[i], "-goto")) && i + 1 < argc && nchase < 16) {
@@ -315,9 +367,11 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "-lookat") && i + 2 < argc) { lookat = argv[i + 1]; look_d = (float)atof(argv[i + 2]); i += 2; }
         else if (!strcmp(argv[i], "-keys") && i + 1 < argc) keys = argv[++i];
+        else if (!strcmp(argv[i], "-hurt") && i + 3 < argc) { hurt_name = argv[i + 1]; hurt_t = (float)atof(argv[i + 2]); hurt_amount = atoi(argv[i + 3]); i += 3; }
         else if (!strcmp(argv[i], "-place") && i + 3 < argc) { place_t = (float)atof(argv[i + 1]); place_x = (float)atof(argv[i + 2]); place_z = (float)atof(argv[i + 3]); i += 3; }
         else if (!strcmp(argv[i], "-release") && i + 2 < argc) { release = (float)atof(argv[i + 1]); release_end = (float)atof(argv[i + 2]); i += 2; }
         else if (!strcmp(argv[i], "-combat")) ctrace = 1;
+        else if (!strcmp(argv[i], "-radars")) aia_radars = 1;   /* ai_aim.c: the computer cars' radar targets (0x420170, held back) */
         else if (!strcmp(argv[i], "-via") && i + 1 < argc) via = argv[++i];
         else if (!strcmp(argv[i], "-viafrom") && i + 1 < argc) via_from = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "-stage") && i + 1 < argc && nstage < 32) stage[nstage++] = argv[++i];
@@ -329,8 +383,16 @@ int main(int argc, char **argv)
             then_via = argv[i + 2];
             i += 2;
         }
-        else if (!strcmp(argv[i], "-viapath") && i + 2 < argc) { viapath = argv[i + 1]; viapath_n = atoi(argv[i + 2]); i += 2; }
+        else if (!strcmp(argv[i], "-viapath") && i + 2 < argc) {
+            const char *sp = strchr(argv[i + 2], ':');
+            viapath = argv[i + 1];
+            viapath_n = atoi(argv[i + 2]);
+            if (sp) viapath_speed = (float)atof(sp + 1);
+            i += 2;
+        }
         else if (!strcmp(argv[i], "-aimrange") && i + 1 < argc) aim_range = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "-aimtest")) aim_test = 1;
+        else if (!strcmp(argv[i], "-aimcone") && i + 1 < argc) aim_cone = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "-holdfire") && i + 1 < argc) hold_fire = (float)atof(argv[++i]);
         else if (!strcmp(argv[i], "-pursue") && i + 3 < argc) { pursue = argv[i + 1]; pursue_v = (float)atof(argv[i + 2]); pursue_gap = (float)atof(argv[i + 3]); i += 3; }
         else if (!strcmp(argv[i], "-aimat") && i + 2 < argc) { aim = 1; aimat = argv[i + 1]; aim_d = (float)atof(argv[i + 2]); i += 2; }
@@ -340,6 +402,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "-screen") && i + 1 < argc) screen = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-radar") && i + 2 < argc) { radar_car = argv[i + 1]; radar_target = argv[i + 2]; i += 2; }
         else if (!strcmp(argv[i], "-kill") && i + 1 < argc) kill_at = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "-hurt") && i + 1 < argc) hurt = argv[++i];
         else if (!strcmp(argv[i], "-arm") && i + 2 < argc) { arm_slot = atoi(argv[i + 1]); arm_gdf = argv[i + 2]; i += 2; }
         else if (!strcmp(argv[i], "-bind") && i + 2 < argc && nbind < 4) { bind_fn[nbind] = argv[i + 1]; bind_key[nbind++] = argv[i + 2]; i += 2; }
         else if (!strcmp(argv[i], "-gdf") && i + 2 < argc && ngdf < 4) { gdf_slot[ngdf] = atoi(argv[i + 1]); gdf_file[ngdf++] = argv[i + 2]; i += 2; }
@@ -365,13 +428,13 @@ int main(int argc, char **argv)
     shell *sh = NULL;
     if (!strcmp(argv[2], "shell")) {
         sh = shell_new(fs, shell_dev, err, sizeof err);
-        if (!sh) { fprintf(stderr, "%s\n", err); return 1; }
+        if (!sh) { fprintf(stderr, "%s\n", err); i76fs_close(fs); return 1; }
         char part[512];
         snprintf(part, sizeof part, "%.*s", (int)(strchr(shell_ev, '|') ? strchr(shell_ev, '|') - shell_ev : (long)strlen(shell_ev)), shell_ev);
         int r = shell_script(sh, part, NULL, NULL);
         const char *note = shell_note(sh);
         if (note[0]) printf("shell: %s\n", note);
-        if (r != SHELL_LAUNCH) { printf("shell: %s, no mission\n", r == SHELL_QUIT ? "quit" : "still in the menu"); shell_free(sh); return 0; }
+        if (r != SHELL_LAUNCH) { printf("shell: %s, no mission\n", r == SHELL_QUIT ? "quit" : "still in the menu"); shell_free(sh); i76fs_close(fs); return 0; }
         mname = shell_mission(sh);
         printf("shell: launch %s (car %s)\n", mname, shell_vehicle(sh));
         shell_melee_hand(sh, melee_set);   /* a melee map: the set-up's cars (shell3), or vehscn.vcf (melee.h) */
@@ -380,15 +443,37 @@ int main(int argc, char **argv)
     int chain_errors = 0;
 next_mission:;
     game *g = game_new_car(fs, mname, sh ? shell_vehicle(sh) : NULL, err, sizeof err);   /* the shell's car (0x485030) */
-    if (!g) { fprintf(stderr, "%s\n", err); return 1; }
+    if (!g) { fprintf(stderr, "%s\n", err); shell_free(sh); i76fs_close(fs); return 1; }   /* sweep: (they leaked) */
     uint8_t opt_detail[14] = { 0 };
     opt_detail[8] = 1;
+    /* detail: the options at the start of a mission (I76.EXE 0x44d660): preset 3, then I76PLYR.DEF over them (the
+     * shell's when there is one, else the file in the save folder), then -detail */
+    bm_plyr plyr;
+    bm_plyr_defaults(&plyr);
+    if (!sh) {
+        char folder[1024];
+        if (bm_folder(i76fs_dir(fs), folder, sizeof folder) >= 0 && !bm_plyr_read(folder, &plyr)) { if (detail_arg) printf("I76PLYR.DEF read from %s\n", folder); }
+        memcpy(opt_detail, plyr.detail, 14);
+    } else shell_audio(sh, plyr.audio);
     if (sh) {
         /* shell3: I76PLYR.DEF's options - arcade physics (0x5e14e4 & 1: the player's car's 0x10000, I76.EXE 0x472293),
          * the 3D dashboard (0x5e14d8) */
         uint32_t fl = 0;
         shell_options(sh, opt_detail, &fl);
         if ((fl & 1) && g->player >= 0) g->ent[g->player].car.flags |= DYN_ASSIST;
+    }
+    for (int k = 0; detail_arg && k < 14 && detail_arg[k]; k++) {
+        char c = detail_arg[k];
+        opt_detail[k] = (uint8_t)(c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0);
+    }
+    if (g->scn) scene_set_detail(g->scn, opt_detail);
+    sfx_set_levels(g, plyr.audio);
+    uint8_t bright[256];
+    scene_brightness(opt_detail[12], bright);
+    if (detail_arg) {
+        printf("options: detail");
+        for (int k = 0; k < 14; k++) printf(" %d", opt_detail[k]);
+        printf(", sound %d %d %d %d\n", plyr.audio[0], plyr.audio[1], plyr.audio[2], plyr.audio[3]);
     }
     int resolved = 0;
     for (int i = 0; i < g->msn->fsm.nentity; i++) resolved += g->script_ent[i] >= 0;
@@ -416,7 +501,7 @@ next_mission:;
                 for (int k = 0; k < p->npoints && nvia < 256; k++) {
                     via_pt[nvia][0] = p->pts[k * 3];
                     via_pt[nvia][1] = p->pts[k * 3 + 2];
-                    via_pt[nvia++][2] = 20.0f;
+                    via_pt[nvia++][2] = viapath_speed;
                 }
             viapath = NULL;
         }
@@ -466,6 +551,7 @@ next_mission:;
     swr_target *t = prefix ? swr_new(640, 480) : NULL;   /* the original's 640 x 480 layout (hud.c) */
     hud *hd = prefix ? hud_new(g) : NULL;
     dash *dsh = views ? dash_new(g, opt_detail[8]) : NULL;
+    dash_mirror_option(dsh, opt_detail[13]);   /* detail */
     if (views && !dsh) fprintf(stderr, "no cockpit for this mission's player\n");
     const char *vp = views;
     float seconds = (float)atof(argv[3]), next_shot = 0;
@@ -595,6 +681,9 @@ next_mission:;
                     } else if (!strncmp(a, "aim ", 4)) { aim = 1; sscanf(a + 4, "%f %f %f", &aim_x, &aim_z, &aim_d); }
                     else if (!strncmp(a, "aimfire ", 8)) aimfire = (unsigned)atoi(a + 8);
                     else if (!strncmp(a, "holdfire ", 9)) hold_fire = (float)atof(a + 9);
+                    else if (!strncmp(a, "aimcone ", 8)) aim_cone = (float)atof(a + 8);
+                    else if (!strcmp(a, "aimtest")) aim_test = 1;
+                    else if (!strncmp(a, "aimsafe ", 8)) { aim_safe = (float)atof(a + 8); aim_clear = 1; }
                     else if (!strncmp(a, "aimrange ", 9)) aim_range = (float)atof(a + 9);
                     else if (!strcmp(a, "aimground")) aim_ground = 1;
                     else if (!strcmp(a, "aimclear")) aim_clear = 1;
@@ -743,12 +832,30 @@ next_mission:;
                         if (turn > 0.4f) want = fminf(want, fmaxf(12.0f, 45.0f * (1.0f - turn / 1.6f)));
                     }
                 }
+                int rear = 0;
+                if (pursue_gap < 0 && d < 60.0f) {
+                    /* t0913: a negative gap leads instead - the car keeps -gap ahead of the target along its heading
+                     * (overtaking 5 to the side it is already on), for a weapon that fires backwards (the Piranha's
+                     * gas launcher); the -aimfire weapons while the target is behind within the cone */
+                    float fx = sinf(t->yaw), fz = cosf(t->yaw), lead = -pursue_gap;
+                    float along = -(rx * fx + rz * fz), lat = -(rx * fz - rz * fx);
+                    float side = along < lead - 2.0f ? (lat >= 0 ? 5.0f : -5.0f) : 0.0f, ahead = lead + ts * 0.6f + 8.0f;
+                    float cx = t->pos[0] + fx * ahead + fz * side - e->pos[0], cz = t->pos[2] + fz * ahead - fx * side - e->pos[2];
+                    err = atan2f(cx, cz) - e->yaw;
+                    while (err > 3.14159265f) err -= 6.2831853f;
+                    while (err < -3.14159265f) err += 6.2831853f;
+                    want = ts + (lead - along) * 0.6f;
+                    if (along < lead - 2.0f && want < ts + 6.0f) want = ts + 6.0f;
+                    want = fmaxf(0.0f, fminf(pursue_v, want));
+                    rear = 1;
+                }
                 in.right = err > 0.03f;
                 in.left = err < -0.03f;
                 in.up = e->car.speed < want;
                 in.down = e->car.speed > want + 3.0f;
                 in.reverse = e->car.mode == DYN_MODE_REVERSE;
-                aimed = fabsf(aerr) < 0.05f && d < aim_range && !(hold_fire > 0 && combat_health(g, k) < hold_fire);
+                if (rear) { aerr += aerr > 0 ? -3.14159265f : 3.14159265f; }
+                aimed = fabsf(aerr) < aim_cone && d < aim_range && !(hold_fire > 0 && combat_health(g, k) < hold_fire);
             } else in.up = in.right = in.left = 0, in.down = 1;
         } else if (aim && release >= 0 && now >= release && now < release_end && g->player >= 0) {
             if (aimat) {
@@ -780,7 +887,7 @@ next_mission:;
                         if (*n == ';') n++;
                     }
                 }
-                if (best == 3.4e38f) { aim_x = g->ent[g->player].pos[0]; aim_z = g->ent[g->player].pos[2]; }   /* none left: stop */
+                if (best == 3.4e38f) { aim_x = g->ent[g->player].pos[0]; aim_z = g->ent[g->player].pos[2]; no_mark = 1; }   /* none left: stop (and hold fire: t0913) */
             }
             /* the scripted gunner: turn toward the point at a crawl, then stand on the brake */
             const game_entity *e = &g->ent[g->player];
@@ -792,12 +899,12 @@ next_mission:;
                 /* combat_blocked: a structure part on the line from the car to the mark (1 unit up at both ends) */
                 const float p0[3] = { e->pos[0], e->pos[1] + 1.0f, e->pos[2] };
                 const float p1[3] = { aim_x, msn_height(g->msn, aim_x, aim_z) + 1.0f, aim_z };
-                blocked = combat_blocked(g, p0, p1, -1);
+                blocked = combat_shot_blocked(g, p0, p1, -1);
                 if (aim_safe > 0 && !blocked && dx * dx + dz * dz > 1.0f) {
                     /* -aimsafe: nor beyond the mark, where the shots that miss it go */
                     float l = sqrtf(dx * dx + dz * dz), bx = aim_x + dx / l * aim_safe, bz = aim_z + dz / l * aim_safe;
                     const float p2[3] = { bx, msn_height(g->msn, bx, bz) + 1.0f, bz };
-                    if (combat_blocked(g, p1, p2, -1)) { blocked = 1; past = 1; }
+                    if (combat_shot_blocked(g, p1, p2, -1)) { blocked = 1; past = 1; }
                 }
                 if (blocked && !past) far = 1;
             }
@@ -815,7 +922,8 @@ next_mission:;
             in.up = (far || turning) && e->car.speed < (far ? aim_speed : 3.0f);
             in.down = (!far && !turning) || e->car.speed > (far ? aim_speed + 2.0f : 4.0f);
             in.reverse = e->car.mode == DYN_MODE_REVERSE;
-            aimed = fabsf(err) < 0.05f && dx * dx + dz * dz < aim_range * aim_range && !blocked;
+            aimed = fabsf(err) < aim_cone && dx * dx + dz * dz < aim_range * aim_range && !blocked && !no_mark;
+            no_mark = 0;
             close_on = aimed && dx * dx + dz * dz < close_d * close_d;
         }
         for (int q = 0; q < nkeepout && g->player >= 0 && release >= 0 && now >= release && now < release_end; q++) {
@@ -826,6 +934,36 @@ next_mission:;
             if (d < keepout[q][2] + 15.0f + e->car.speed && along > 0) { in.up = 0; in.down = 1; }
         }
         in.fire = (aimed ? aimfire : 0) | (close_on ? aimclose : 0);
+        if (aim_test && in.fire && g->player >= 0) {
+            /* -aimtest: the car nearest the mark (within 15 of it, or the -pursue target) is the one to meet; each
+             * weapon fires only while its shot - a straight line from the muzzle at the type's speed, the two cars'
+             * motion taken out - would go through that car's box within the shot's flight (combat_sweep) */
+            const game_entity *e = &g->ent[g->player];
+            int tk = -1;
+            float best = 225.0f;
+            for (int i = 0; i < g->nent; i++) {
+                const game_entity *o = &g->ent[i];
+                if (i == g->player || !o->has_car || o->dead) continue;
+                float dx = o->pos[0] - aim_x, dz = o->pos[2] - aim_z;
+                if (pursue) { dx = o->pos[0] - e->pos[0]; dz = o->pos[2] - e->pos[2]; }
+                if (dx * dx + dz * dz < best) { best = dx * dx + dz * dz; tk = i; }
+            }
+            if (pursue) tk = -1;   /* (the pursuer's own aim stands) */
+            if (tk >= 0) {
+                combat_gun gun[16];
+                int ng = combat_guns(g, g->player, gun, 16);
+                const game_entity *t = &g->ent[tk];
+                for (int k = 0; k < ng && k < 16; k++) {
+                    if (!(in.fire & (1u << k))) continue;
+                    float sp = gun[k].speed > 1.0f ? gun[k].speed : 200.0f, v[3], when, lp[3];
+                    int part;
+                    for (int j = 0; j < 3; j++) v[j] = gun[k].fwd[j] * sp - t->car.vel[j];   /* (the shot does not take the car's velocity: 0x458f40) */
+                    float dx = t->pos[0] - gun[k].pos[0], dz = t->pos[2] - gun[k].pos[2];
+                    float fly = fminf(sqrtf(dx * dx + dz * dz) / sp + 0.5f, gun[k].life);
+                    if (!combat_sweep(g, tk, gun[k].pos, v, fly, &when, lp, &part)) in.fire &= ~(1u << k);
+                }
+            }
+        }
         aimed = close_on = 0;
         for (const char *fp = fire; fp && *fp;) {
             float t0 = 0, t1 = 0;
@@ -880,6 +1018,16 @@ next_mission:;
             dash_input(dsh, vin);
         }
         if (kill_at >= 0 && now >= kill_at && g->player >= 0) { wreck_destroy_vehicle(g, g->player); kill_at = -1; }
+        {   /* -hurt: each entry once, when its time comes */
+            const char *p = hurt;
+            for (int k = 0; p && *p && g->player >= 0 && k < 32; k++) {
+                float t = -1;
+                int slot = -1, amount = 0, used = 0;
+                if (sscanf(p, " %f:%d:%d%n", &t, &slot, &amount, &used) < 3 || used <= 0) break;
+                if (!(hurt_done & (1u << k)) && now >= t) { wreck_component_hit(g, g->player, slot, amount); hurt_done |= 1u << k; }
+                p += used;
+            }
+        }
         int touched = g->collisions;
         float before = g->player >= 0 ? g->ent[g->player].car.speed : 0;
         while (dsh && vp && *vp) {
@@ -924,6 +1072,21 @@ next_mission:;
             dyn_place(&pe->car, &pw);
             printf("  [%6.2f] -place: the player's car put at %.1f %.1f\n", g->time, place_x, place_z);
             place_t = -1;
+        }
+        if (hurt_t >= 0 && g->time >= hurt_t) {
+            /* -hurt: through the class's damage function (combat.c's 0x45db40 path), at the object's middle */
+            for (int q = 0; q < g->msn->fsm.nentity; q++) {
+                int k = g->script_ent[q];
+                if (k < 0 || strcmp(g->msn->fsm.entity[q].name, hurt_name)) continue;
+                dmg_info hd_ = { 0 };
+                const float mid[3] = { 0, 1, 0 };
+                hd_.attacker = -1;
+                hd_.types = 1;
+                hd_.amount[0] = hurt_amount;
+                combat_hurt(g, k, -1, &hd_, mid);
+                printf("  [%6.2f] -hurt: %d to %s\n", g->time, hurt_amount, hurt_name);
+            }
+            hurt_t = -1;
         }
         in.any_key = anykey_t >= 0 && now >= anykey_t;
         if (in.any_key) anykey_t = -1;
@@ -988,7 +1151,7 @@ next_mission:;
                     memcpy(hand_last[k], now4, sizeof now4);
                 }
             }
-            const special_set *ss = g->special;
+            const special_set *ss = special_get(g);
             int sp[4] = { (int)(g->ent[g->player].car.flags & 0x800u) != 0, (int)(g->ent[g->player].car.flags & 0x40000u) != 0,
                           g->ent[g->player].car.brake_boost, ss ? ss->pressed[0] + ss->pressed[1] + ss->pressed[2] : 0 };
             if (memcmp(sp, spec_last, sizeof sp)) {
@@ -1064,6 +1227,11 @@ next_mission:;
             if (watch_every < (int)(fps * 2)) printf("  y %.2f heading %.0f pitch %.0f roll %.0f", c->pos[1], atan2f(e->fwd[0], e->fwd[2]) * 57.29578f, asinf(e->fwd[1]) * 57.29578f, asinf(e->right[1]) * 57.29578f);
             if (e->ai && e->ai->depth >= 0)
                 printf("  behaviour %d  state %d  point %d/%d  node %d/%d", e->ai->stack[e->ai->depth], e->ai->state, e->ai->point, e->ai->npoints, e->ai->node, e->ai->nnodes);
+            {   /* heli.c: a helicopter's height over the terrain, the height it keeps and its hit points */
+                int hhp;
+                float hh, hg;
+                if (heli_info(g, watch_ent, &hhp, &hh, &hg)) printf("  y %.1f (terrain %.1f, keeps %.0f)  hp %d%s", c->pos[1], hg, hh, hhp, e->dead ? "  dead" : "");
+            }
             printf("\n");
         }
         for (; seen < g->log_total; seen++) {
@@ -1091,7 +1259,20 @@ next_mission:;
                 swr_look(&cam, p, atan2f(dd[0], dd[2]), atan2f(dd[1], sqrtf(dd[0] * dd[0] + dd[2] * dd[2])));
                 break;
             }
+            clock_t t0 = clock();
             scene_draw(g->scn, t, &cam, 700.0f);
+            clock_t t1 = clock();
+            {
+                double ms = (double)(t1 - t0) * 1000.0 / CLOCKS_PER_SEC;   /* the processor time scene_draw took */
+                int lv[4] = { 0, 0, 0, 0 };
+                for (int i = 0; i < g->nent; i++) {
+                    int d = scene_object_detail(g->scn, g->ent[i].scene_id);
+                    if (d >= 0 && d < 4) lv[d]++;
+                }
+                printf("  frame %02d detail: scene_draw %.1f ms; objects at levels 0 - 3: %d %d %d %d\n", shots, ms, lv[0], lv[1], lv[2], lv[3]);
+                draw_ms += ms;
+                draw_n++;
+            }
             dash_draw(dsh, g, t, &cam, hd);
             hud_draw(hd, g, t, dash_hud_screen(dsh, g, screen));
             if (dsh) {
@@ -1127,10 +1308,12 @@ next_mission:;
                 }
             }
             snprintf(name, sizeof name, "%s%02d.png", prefix, shots++);
+            for (size_t px = 0; px < (size_t)t->w * (size_t)t->h * 3; px++) t->rgb[px] = bright[t->rgb[px]];   /* detail: 0x43c2d0 */
             swr_write_png(t, name);
             next_shot += every;
         }
     }
+    if (draw_n) printf("detail: scene_draw %.1f ms a frame over %d frames\n", draw_ms / draw_n, draw_n);
     if (g->player >= 0) {
         const game_entity *e = &g->ent[g->player];
         printf("after %.1f s: player at %.1f %.1f %.1f, %.1f mph, heading %.0f\n", g->time, e->pos[0], e->pos[1], e->pos[2],
@@ -1195,9 +1378,9 @@ next_mission:;
         printf("rounds used by the player's weapons:");
         for (int k = 0; k < n; k++) printf(" [%d] %s %d", k, names[k], ammo0[k] - ammo[k]);
         printf("\n");
-        input_free(inp);
     }
     if (vin && vin != inp) input_free(vin);
+    input_free(inp);   /* sweep: also when the mission has no player car (it leaked) */
     {
         fx_stats fs;
         fx_get_stats(g, &fs);
@@ -1219,12 +1402,18 @@ next_mission:;
         combat_get_stats(g, &cs);
         printf("combat: %d shots in %d projectiles, %d hits, %ld damage counted, %ld past armour and chassis, %d parts and %d objects destroyed, %d hard ground hits\n",
                cs.shots, cs.projectiles, cs.hits, cs.damage_dealt, cs.penetrated, cs.parts_destroyed, cs.objects_destroyed, cs.ground_hits);
+        printf("aim tests (ai_aim.c) said yes: mortars %ld, guided rockets %ld, flame %ld\n", aia_yes(3), aia_yes(4), aia_yes(5));
         for (int i = 0; i < g->msn->fsm.nentity; i++) {
             int k = g->script_ent[i], arm[4], ch[4], hp, hpm, cls;
             if (k < 0) continue;
             if (!combat_vehicle(g, k, arm, ch)) {
                 printf("  %-10s armour %d %d %d %d, chassis %d %d %d %d%s\n", g->msn->fsm.entity[i].name, arm[0], arm[1], arm[2], arm[3], ch[0], ch[1], ch[2], ch[3],
                        g->ent[k].dead ? ", dead" : "");
+                {   /* heli.c: a helicopter's own hit points (vehicle +0x508) */
+                    int hhp;
+                    float hh, hg;
+                    if (heli_info(g, k, &hhp, &hh, &hg)) printf("  %-10s helicopter: %d hit points, keeps %.0f over the ground\n", "", hhp, hh);
+                }
                 int whp[10], wmax[10];
                 if (wtrace && wreck_components(g, k, whp, wmax)) {
                     static const char *const sn[10] = { "FR", "FL", "MR", "ML", "RR", "RL", "driver", "engine", "susp", "brakes" };
@@ -1232,6 +1421,7 @@ next_mission:;
                     for (int s = 0; s < 10; s++) if (wmax[s] >= 0) printf(" %s %d/%d", sn[s], whp[s], wmax[s]);
                     printf("; health %.1f%%\n", combat_health(g, k));
                 }
+                if (wtrace) print_equipment(g, k);   /* specials2: weapons 10 - 16 and add-ons 17 - 19 */
             }
             else if (!combat_part(g, k, 0, &hp, &hpm, &cls)) {
                 printf("  %-10s parts:", g->msn->fsm.entity[i].name);
@@ -1240,6 +1430,7 @@ next_mission:;
             }
         }
     }
+    if (wtrace && g->player >= 0) { printf("  %-10s", "(player)"); print_equipment(g, g->player); }
     printf("script actions not implemented yet, by calls:");
     for (int i = 0; i <= FSM_ACTION_COUNT; i++)
         if (g->unhandled[i]) printf(" %s x%d", i < FSM_ACTION_COUNT ? fsm_action_name(i) : "(unknown)", g->unhandled[i]);

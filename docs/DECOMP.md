@@ -152,7 +152,7 @@ is a debug key), 0x2000 grip fading, 0x8020 dead / disabled, 0x10000 player assi
 | 0x4931e0 | WRLD's surface table to 0x5e3020: 8 x { friction, rolling resistance, roughness, ?, damage per second } | `msn.c` |
 | 0x491f00, 0x491bf0, 0x48e380 | terrain height (bilinear), normal (per half cell), surface type (top 3 bits of the word) | `msn.c` |
 | 0x477290 | ground under a point: drivable structure surfaces (list at 0x5773bc), else the terrain | `ground.c` (see "Drivable structure surfaces") |
-| 0x429c70 | a vehicle's frame: steps of at most 0.05 s; controls (0x42b830) then dynamics (0x472360); a coarse step (0x473440) for cars far from the camera | `game.c` (no coarse step) |
+| 0x429c70 | a vehicle's frame: n = ftol(20 dt) + 1 equal steps of dt / n (0x451250, at most 20; routes3); controls (0x42b830) then dynamics (0x472360); a coarse step (0x473440) for cars far from the camera | `game.c` (no coarse step) |
 | 0x481d00 | the player's keys: throttle up adds (1 - t/3) x 0.4 a frame, down takes (1 - t/3) x 0.5, steering is sqrt(t/3), t the seconds held (up to 3); with none of the four held (0x481d77) throttle and steer are the analog functions x 1/65536 (0x4defcc, 0x4defd4: a joystick's); both kept within +-0.9999; gear selector, reverse, handbrake | `dyn_keys`, `game.c` |
 | 0x472360 | one step (see `dyn.h`) | `dyn_step` |
 | 0x46fe20 | settling test; a car at rest on its roof is destroyed, or righted for an assisted player | `settle` (no destruction) |
@@ -331,10 +331,10 @@ weapon (record +0 type +0x50 = GDFC index, +4 type +0x54 = family, +8 damage, +0
 | Family | Test |
 |---|---|
 | 1, 2, and 4 with index not 1 - 3 / 11 - 13 (0x41461d) | rand % 1000 three times summed must not exceed +0xa828 x 6000; shot velocity = gun axis x record +0x14 + my velocity; t = closest approach of the shot (from the gun) and the target (its velocity; 0 if not a vehicle) + (rand % 1000 - 500) x (1 - +0xa824) x 1.1 x 0.0005, >= 0, < 4; miss = |gun + shot v t - (target + its v t)| (0x414d50); within 3 (x-z distance under 12), 6 (under 25) or 10 of a vehicle (x 0.7 for family 4), 20 of anything else; 0x413570; then every vehicle of my team (+0x10 & 0x70000) within 100 in x-z, not me nor the target: where the shot passes it (closest approach, >= 0, < 4) within 8 refuses unless it is within 8 of me, and then within 2; no player car (0x423fc0) refuses |
-| 3 (0x413b64) | mortars: index 3 by chance (rand sum vs +0xa828 x 3500) then a ballistic test; 0 - 2 with tables of 0.3 / 0.25 / 0.4, 80, 400 / 150 - not rebuilt |
-| 4, index 1 - 3, 11 - 13 (0x413fd7) | guided rockets - not rebuilt |
+| 3 (0x413b64) | mortars: see "The aim tests by family" below (`ai_aim.c`) |
+| 4, index 1 - 3, 11 - 13 (0x413fd7) | guided rockets: see "The aim tests by family" below (`ai_aim.c`) |
 | 5 (0x414288) | within 20 (3D), and the gun -> target direction (scaled by 1 / the car-target distance) . gun axis > 0.6 |
-| 6 (0x4143f4) | droppers: target a vehicle, the car not class 8, direction >= 1, not a class-1 target in the air; the target not ahead along my velocity; t = x-z distance / its speed (9.9 when standing), at most 7; 0x413810(target, t) within 2.5 of me |
+| 6 (0x4143f4) | droppers: target a vehicle, the car not class 8, direction >= 1, not a class-1 car that is itself in the air (the shooter's vehicle +0x454 & 4 - 0.13.0 tested the target's); the target not ahead along my velocity; t = x-z distance / its speed (9.9 when standing), at most 7; 0x413810(target, t) within 2.5 of me |
 
 **nearestEnemy (0x409590)** (entity, variable): over the team lists, skipping team 0 unless 0x461900 or 0x407370 is
 set (both 0 in a story mission) and the entity's own team (+0x10 >> 16 & 7), the live car (flag 0x20 clear) nearest
@@ -354,7 +354,8 @@ shared by 16 - 19 ("clsnTime", 0x418290: now > +0x9d34), +0x9d40 / +0x9d4c the c
   on the car, 0x473590 runs the dynamics core (0x473600; 0x474750 for a car far from the camera, 0x42b810) one frame
   into locals (speed, velocity, flags, acceleration, turn rates, matrix) and the controls are put back. Then unless
   cars_only: 0x415080 on that matrix and position (hit: *hit = 0, return 1); 0x415da0; unless cars_only: 0x4158c0
-  from 0.3 s back along the velocity with the sweep (n x (f x n)) x min(1/dt, 10000) x 50 x direction, n under that
+  from 0.3 below the predicted place along the predicted matrix's up row (0x416c25: local +0x6c, the second row of the
+  matrix 0x473590 hands back at +0x60 - not the velocity, which is at +0x34; routes2) with the sweep (n x (f x n)) x min(1/dt, 10000) x 50 x direction, n under that
   point, f the predicted nose; then, when rand() % 1000 > 850 + 150 x (1 - steering skill), 0x4163d0 (projectiles:
   the weapon table 0x5e1a40, kinds 12, 14 - 17, 19, within 200 and 3 s); nothing: *kind = 0, *dur = 0.5, return 0.
 - 0x415080(matrix, pos, vel, speed, &dur, direction, close, &ttc): with close 0, two points 2.5 either side (the
@@ -819,7 +820,7 @@ z), the place = offset + the entity's position + the grid corner; the ground's s
 row of 0x4a5a90 (+0 on, +4 the detail for 0x47dc70); drawn only when that ground is not more than 5 over the
 ground under the camera, the place is within 120 deep and 0x43d180 sees it (radius 2): the model through 0x58c4a0
 (its position set to the place on the ground), lit (0x43aa90), each face its own type-4 polygon (kind 0x4d6078 &
-entity +0x14, texture 0x47c320) by its deepest corner. Not rebuilt.
+entity +0x14, texture 0x47c320) by its deepest corner. Rebuilt by the "detail" work: `scatter.h` has the whole of it.
 
 ## The models' face tree (0x4356f0, 0x434f10, 0x4352e0, 0x434a40, 0x434e70, 0x4351f0, 0x435b90) - `facetree.c`
 
@@ -1068,12 +1069,47 @@ the radar record's +0x10 matrix and +0x50 = 1 (its display).
 **Who sets what.** The set's +4: 0x454c20 (-1), the player's weapon groups (0x458030 at 0x458288), and 0x456810(car,
 weapon, k) = [W+0x10] +4 = k, called by 0x4089d0 (for each type-3 weapon of a driver's list, unless the car is the
 player's - 0x408ac0 runs it from the frame for the drivers, 0x408c40 from 0x40cc10) and by 0x428db0 / 0x428e80 (0)
-for the class-8 objects listed at 0x550640 (0x428cc0). The radar's +0x54 is written only by 0x4218a0 (callers
+for the class-8 objects listed at 0x550640 (0x428cc0). The radar's +0x54 is written by 0x4218a0 (callers
 0x481d00 - the player's keys -, 0x42ac90 and 0x466980 - network), 0x421760 / 0x421540 / 0x421640 (0x481d00),
-0x421840 and 0x4214c0 (clear; 0x40b670). So in a single-player game a driver's or a class-8 object's turret is
-turned back to rest every frame and its aim test (0x413b10 with the muzzle's matrix from 0x4551d0) sees it pointing
-along its hardpoint. 0x428e80 is the class-8 objects' own firing (0x413b10 against the player, with 1.0 / 1.0 as
+0x421840 and 0x4214c0 (clear; 0x40b670) - and, every frame, by 0x420170 for every car but the player's (aimtests:
+see "The aim tests by family"), which 0.13.0 had missed: so in a single-player game a driver's turret turns toward
+its order target and a class-8 object's toward the player's car. The port holds 0x420170 back (`ai_aim.c`,
+i76sim -radars): without it a driver's or a class-8 object's turret is turned back to rest every frame and its aim
+test (0x413b10 with the muzzle's matrix from 0x4551d0) sees it pointing along its hardpoint. 0x428e80 is the class-8 objects' own firing (0x413b10 against the player, with 1.0 / 1.0 as
 the skills, every frame for mode 1 or one frame in rand() % (2 x mode - 2) otherwise) - not rebuilt.
+
+## The aim tests by family (aimtests; rebuilt in `src/ai_aim.c`)
+
+0x413b10's arguments: (shooter, target, skill +0xa828, skill +0xa824, slot, the driver's list +0xa718, the slot's
+record {+0 GDFC index, +4 family, +0x14 speed}, the gun's world matrix from 0x4551d0 {forward +0x18, position
+doubles +0x28}). The family picks a case of the jump table 0x414d0c (0: "Weapon with no type" 0x4a9394; 1, 2:
+0x41461d; 3: 0x413b64; 4: 0x413fbc; 5: 0x414288; 6: 0x4143f4; over 6: "Unknown weapon type" 0x4a936c). 0x413fbc takes
+index - 1 into the byte table 0x414d34 (0 0 0 2 2 2 2 2 2 2 1 1 1; over 12: 0x41461d) and the jump table 0x414d28
+(0x413fd7, 0x413fd7, 0x41461d): indices 1 - 3 and 11 - 13 are guided, 0 and 4 - 10 aim as guns. 0x4223e0(out, entity)
+is a per-frame cache (hash (e x 1741 + 2731) % 113 into 0x50e680 / 0x50cd80, 32-byte rows) of the entity's heading,
+its velocity's heading and 0x424130's point - the bounding-sphere centre - which the gun, guided and flame tests use
+as the target's place. The GDFs: mortars he mortar 0, wp mortar 1, cluster-bomb 2, ezk mortar 3, howitzer 13; guided
+aim-nein msl 1 (kind 3, heat), drradar msl 2 / cherub msl 3 (kind 8, radar), the turrets' 11 / 12 / 13.
+
+| Address | What it does | In the port |
+|---|---|---|
+| 0x413b64 | index 3: r = rand % 1000 + rand % 1000; skill +0xa828 x 3500 (0x4a53ec) < r: no. d = the car's forward row (+0x30), negated unless the gun's forward axis . it > 0; shot velocity v = d x 500 (0x4a53f0); t = (car - target) . (tv - v) / \|tv - v\|^2 (1e7 when \|tv - v\|^2 < 0.01, 0x4a53e4), tv = 0x425be0(target); t negative (bits above 0x80000000) or over 0.2: no; p = 0x413810(target, t); yes when (p - (car + v t)) in x and z squared is under 400 (0x4a53f8). Indices 0 / 1 / 2: k = 0.3 / 0.25 / 0.4, reach 80, limit 400 / 400 / 150; p = 0x413810(target, k); yes when (p - (car + 80 x gun forward + 0x425be0(car) x k)) in x and z squared is under the limit. Any other index: 0x402c80("Unknown mortar type", 0x4a9380) and on with k, reach and limit never set | `aia_mortar` (other indices: no) |
+| 0x413fd7 | r = rand % 5000 (0x1388); skill +0xa828 squared x 1000 (0x4a5410) < r: no. d = 0x4223e0(target) - gun position; l2 = \|d\|^2 over 62500 (0x4a5414): no; -0.0001 < l2 < 0.0001: no; c = d / sqrt(l2) (0x4529a0) . gun forward. l2 >= 625 (an integer compare of the bits): c >= 0.85 (0x3f59999a) else no; then index 1 or 11: \|target forward row . gun forward\| > 0.75 (0x4a5438, a double) else no; then 0x413570(car, target). l2 < 625: the same with 0.95 (0x3f733333) and 0.7 (0x4a5428) | `aia_guided` |
+| 0x414288 | l2 = \|car - target\|^2 (the entities' doubles) over 400: no; d = 0x4223e0(target) - gun position; -0.0001 < l2 < 0.0001: yes; yes when d / sqrt(l2) (the car-target distance, not \|d\|) . gun forward > 0.6 (0x4a5440) | `aia_flame` |
+| 0x41461d | (as in "The drivers' combat": the target's place is 0x4223e0's, the sphere centre - 0.13.0 used the origin) | `ai_combat.c` `aim_gun` |
+| 0x4143f4 | (as in "The drivers' combat"; the "in the air" test is on the shooter: ebx = arg 0 at 0x41444b) | `ai_combat.c` `aim_dropper` |
+| 0x420170 (car, radar record) | from 0x4202d0 - the class-34 entity's (the radar's) slot +0x10 in 0x4d3c20 (row 15: 0x22, 0x41ff50, 0x41fff0, 0, 0x4202d0, ...), which 0x425b00 (from 0x401290) calls each frame for every entity 0x425700 put on the list 0x54f884 (every entity given a class the table has) - when not multiplayer (0x461900), there is a player's car (0x423fc0) and the radar's car (+0x78) is not it. No player: nothing. j = 0x421e30(the player's car) (its jammer). Class 8: not destroyed (entity flag 0x200) and not j: +4 = +0x54 = 0x5ad1a0 (whose +0 the class-8 set-up 0x428910 made the player's car), flag 0x10; else +4 = +0x54 = 0x5ad170 (zeroed), flag 0x10 off. Any other class: j: the zeroed record, flag 0x10 off; else the driver's +0xa9b4 refreshed (0x41f890, "ai") and +4 = +0x54 = its address, flag 0x10 on. +0x5c - +0x74 get the same | `aia_radar_tick` (held back: i76sim -radars) |
+| 0x40cc10 | +0xa9b4 = the order's target, on every order (0x41f6f0 / 0x41f440 / 0x41f890 keep the reference) | (`ai_car.target`) |
+| 0x421ba0 | car +0x70 -> +0x434 (the radar entity, set by 0x41fff0) -> +0x70 -> +0x54 -> [+0], the object unless its word +8 is not 0 | `proj_radar_target` |
+
+Every car's .VDF but the Armadillo's (varmdilo) and the two trailers' has a class-34 part (277 of the 278 .VCFs on the
+disc), so every computer car has a radar. With 0x420170 in (-radars) the drivers' turrets track their targets
+(turret.c turns a turret toward its car's radar target), radar missiles of computer cars home, and the class-8 turrets
+track the player. With it, of the scripts' runs (before T03 / T05 / T14 / T17 / S01 were re-tuned for the aim tests),
+T07, T08, T10, T11, T14 - T17, S01, S02 and S07 lost too - the player's car or the van shot up by turrets that now
+follow it - which is why it is held back. Seen in the port: a computer car's rear-mounted HE mortar (t08fy01) points
+backwards and 0.27 down, so its shells land 4 - 6 units behind it; the ezk mortar (t13cc03, level) lands about 13
+ahead - both within their own blast (25), so each shot hurts the car that fired it.
 
 ## The dashboard, radar, notepad and map (`hud.c`)
 
@@ -1867,12 +1903,10 @@ buildings are looked at only off the road, or for a second after a hurt.
 
 ## Still to read
 
-The depth buckets' links (0x48d400 / 0x48d530 / 0x48d450: read, see "The models' face tree"), the ground scatter
-(0x42edc0), the helicopters' flight (0x4314a0 / 0x431de0: rebuilt, held back), the aim tests for mortars and guided
-rockets (computer cars never fire guided rockets in the port), the rest of 0x470030, the specials' passive classes
-(3, 5 - 9) and the specials panel (0x42dfc0), the coarse step for far cars (0x473440 / 0x474750), the Graphic Detail /
-Audio / Controls pages of OPTIONS, the drivers' route links (0x4100a0 / 0x4110f0: rebuilt, held back), the projectile
-watch (0x4163d0), and networking (anetdll).
+The depth buckets' links (read, see "The models' face tree"), the in-game menu (0x44b8f0 / 0x44b9c0) and Control
+Configuration (0x100093a0), the drivers' clear-line test grown by 3 over every structure class (0x413570: read, not
+changed - it turns the fights), the computer cars' radar targets (0x420170: rebuilt, held back), the coarse step for
+far cars (0x473440 / 0x474750), the projectile watch (0x4163d0), the rest of 0x470030, and networking (anetdll).
 
 ## Chunk handler tables
 
@@ -2066,7 +2100,7 @@ is accepted and ignored in that pass.
 | 0x409770 | `allEnemyDead`: the same lists, vehicle flag 0x20 (0x42d5e0 -> +0x454) | `combat.c` (as before) |
 | 0x42a7a0 | a car's on-collide (car, other, half): nothing when the car's entity flag 0x20 is set or the other's class (+0x6c) is 4; the half (0x1b words) copied to vehicle +0x38 - the contact 0x472890 answers - unless the other is of class 3 with entity flag 0x200; then for anything but class 3 the damage from the two velocities' difference | `col.c` (the contact), `combat.c` (the damage) |
 | 0x412030 | the straight legs over open ground: from point i, runs while point[node].flag is 0, node + 1 < n and the direction from it to the next is allowed (0x410a00) - so the run can end on a road or link point; a leg whose end is a road (1.0) or link (2.0) point, or the next point, is taken without the blocked test; others are sampled every 5 units (0x48e280) and shortened by one point while blocked | `ai.c` already did this (read again: it is the original's) |
-| 0x411310 | the lane points along one road between two cross-sections; first 0x41ba40 / 0x4111a0 / 0x4110f0 / 0x411220 decide whether the road closes on itself and which way round is shorter. The port walks by index only (ai.h) | not rebuilt |
+| 0x411310 | the lane points along one road between two cross-sections; first 0x41ba40 / 0x4111a0 / 0x4110f0 / 0x411220 decide whether the road closes on itself and which way round is shorter (below, "Roads and links for the route search") | `route.c` |
 | 0x40d0d0 case 4 (0x40d20d) | `goto`: the path into driver +0x8c, the speed `fild` into +0x80 as it is (units a second), then 0x40cc10(car, 0, 22) | `game.c` (as before) |
 
 Script reading for T02 - T05 (from the FSM code, `i76tool fsm`): T02's objective 2 is revealed when the player is
@@ -2107,7 +2141,7 @@ the script's tables.
 | 0x430900 (on the root) | the amount over the hit points destroys (0x42e2d0 0x200, 0x430e40 on every child); a collision (types & 8) is quartered first for class 2 (0x430973 `shr [edx+0x14], 2`), so 401 >> 2 = 100 comes off a building and it stands; 0x42e920 is false for the root (no parent), so no explosion from here | `combat_object_destroyed` |
 | 0x40e158 (case 63) -> 0x40b600 | triggerGate: 0x42e970(entity, 7) - the entity itself if class 7, else depth first through its children - and 0x433130: record +0x90 = 0 | `sact_action` |
 | 0x432ad0 / 0x432b90 / 0x432c70 | class 7 (gates): record 0xa0 bytes (+0x6c the start, +0x78 the far end, +0x84 the place, +0x90 at rest (1), +0x94 1.0, +0x98 / +0x9c 400); 0x494790 -> 0x4330e0 copies the SDF record's +104 offset, +116 time, +100 hit points; the set-up: a class-7 root takes its class-7 child's record (0x28 dwords) and 0x4257c0's the child out, a child under a class-7 root does nothing; else +0x84 = +0x6c = the entity's place, +0x78 = 0x452740(the offset, the entity's matrix), +0x94 = 1 / time. Per frame (+0x90 = 0): f = 0x450f30 (the frame time 0x4db138) x +0x94; each axis to the end when f < 0 (x: `fcom [0x4a5d68]`), f > 0.95, or within 0.005 (0x4a5d78), else cur + f x (end - cur); all three within 0.2 of the end (integer compares against 0xbe4ccccd / 0x3e4ccccd): at the end, +0x6c and +0x78 swap, +0x90 = 1; +0x40 .. +0x50 = the place | `gates_setup`, `sact_tick` |
-| 0x40e2c8 (case 68) -> 0x40b340 -> 0x4328f0 | setHeliHeight: class 9 only (else 0x4a8bdc); vehicle +0x508 record +0x14 = (float) height; positive: vehicle flag 0x80 off. Class 9's record (0x431390: 0x18 bytes, +0 = +4 = 600, +8 = 1 / 600) and flags 0x81 | stored; the flight 0x4314a0 / 0x431de0 (2,825 bytes) not rebuilt |
+| 0x40e2c8 (case 68) -> 0x40b340 -> 0x4328f0 | setHeliHeight: class 9 only (else 0x4a8bdc); vehicle +0x508 record +0x14 = (float) height; positive: vehicle flag 0x80 off. Class 9's record (0x431390: 0x18 bytes, +0 = +4 = 600, +8 = 1 / 600) and flags 0x81 | `heli.c` (section "Helicopters") |
 | 0x40e97b / 0x40e9bd (cases 93 / 94) -> 0x429080 / 0x4290a0 | setArtillery / setArtilleryRate: vehicle +0x508 record +0x4c / +0x50 (class 8's record, 0x4288c0: 0x54 bytes, +0 = +4 = 600, +8 = 1 / 600, +0x4c = 1, +0x50 = 5) | `sact.c` `veh` |
 | 0x428e80 | from 0x401290 every frame (not multiplayer, with a player's car): once, each class-8 object's weapon set (0x454f80 into +0xc - its first weapon at +0x10), the weapon's type (0x455080 into +0x2c), 0x456810 (the set's row 0), 0x458980 (the weapon is the object's); then each object of the list 0x550640 not flagged 0x200 with +0x4c on: 0x4551d0 (the gun's matrix), and at rate (+0x50) 1 every frame, else when rand() % (2 x rate - 2) is 0, 0x413b10(object, the player's car, 1.0, 1.0, 0, +0xc, +0x2c, matrix) - on a yes 0x455350(weapon, 1) | `artillery_frame` (first weapon via `combat_guns`, aim test `aic_aim_skilled`) |
 | 0x40dfcb / 0x40e0e6 (cases 57 / 60) -> 0x453440 | camPosDir / camTransDir (path, height, [speed,] three angles): a new path or another camera function (0x4db350 != 0x453440) restarts the curve (0x4533b0(0, 0, path): segment 0 at t 0, straight from point to point - 0x4db388 / 0x4db390 the segment's x and z, 0x4db360 1 / its length) and puts the camera there; t past 1: the next segment, or with no segment left camIsArrived's flag 0x4db348 = 1, the function forgotten and no camera this frame; the camera x and z go 0.3 of the way to the curve a frame (0x4a6148; to it within 0.005), y = max(ground + height, ground + 0.5); t += frame time x speed / length; the view from 0x4518e0(angle 1, angle 3, angle 2, x, y, z) | `cam_path` (the angles read as camObjDir's: ASSUMPTIONS.md) |
@@ -2391,3 +2425,256 @@ savegame.dir entry's file name is at +0x24 ("save%3.3d"; +0x28 is where its digi
 | I76.EXE 0x463670 | after a melee (0x401290 at 0x402589 with 0x407370): NSCR.DAT removed and written - single player: count 1, teams 0, one record: +0 the driver (0x403130 = 0x4ed870, block +0xe), +0x20 the model (0x403160 = 0x4ed810, block +0x2e: the car record's +0 name), +0x44 0, +0x48 (player vehicle +0x454 & 0x8020) != 0, +0x4c the kills word, +0x50 the score (0x407340); network: every player's | `shell_melee_result`, `bm_nscr_write` |
 | I76.EXE 0x4072e0 | kills 0x4ed940 + 1; with a player entity score 0x4ed93c + ftol(player vehicle +0xa8 (1 / mass, 0x4716f0) x victim +0xa4 (mass) x 1000); then 0x463350 | `melee_kill` (hooked in wreck.c after car_died) |
 | I76.EXE 0x463350, 0x4632c0, 0x4635d0 | the score window 0x5e29e8 (0x44fd00: at (50, 150), 540 x 180, tab stops 250 / 330 / 410 (0x4dc618), "courier"); single player: one row (0x5759a0: the name, score, kills, 0) sorted (0x497960, 0x463ba0), "%s:\t%d\t%d\t%d" (0x4dc62c) added with 0x44ff70; shown / hidden by SCORE_TOGGLE (0x27, 0x4809b0 -> 0x4635d0) in a melee or network game | `melee_score_text` (the line); the window is not drawn: `i76` prints the line |
+
+## t0913: hpLesser's argument, the flame stream per frame, the drivers' clear line
+
+- **0x40af00 (hpLesser)** is reached from 0x40d0d0 at 0x40d812 .. 0x40d859: the entity refreshed through 0x41f890
+  from the first argument slot (+0x1000), then `push [esi + 0x1008]; push [esi + 0x1004]; push entity`. 0x40af00
+  takes the health (0x40aae0 of its first argument) and `fild dword [eax]` of its *third* (`[esp + 0x14]` after its
+  own `sub esp, 4` and `push`: `[esp + 0xc]` on entry); `fcompp` / `test ah, 0x41` / `sete`: 1 when value > health.
+  Every retail call is hpLesser(entity, 0 or 1, value) - the second slot is not read. Rebuilt in `combat.c`.
+- **0x42bf90** read again (DECOMP "Wrecks" has it): args (record, region, D, may_kill, health); the class-9 add-on
+  check; the hand gun under 33 to slot 6; the region's random slot; a component with hit points -> 0x425df0 (wheels:
+  0x42fd90's share -> 0x42c4b0 level, 0x47c200 skins); one at 0 and may_kill: sum of the counted amounts x (0.1 when
+  0x461900 is 0 and the record is 0x423fc0's, else 2.5) > (rand() % 100) x 0x42d0a0 sets 0x20 (0x4020 for slot 6);
+  else the component soaks its maximum >> 2 (the class's field through the table at 0x42c454). As `wreck.c` has it.
+- **The flame stream per frame.** 0x401290's loop: 0x450fa0 (the frame time) ... 0x4597a0, 0x455d90 (0x40236b, the
+  weapons: 0x458340 -> 0x458710 -> 0x458f40 -> 0x46d090 a point per shot, kinds 9 - 11 one call per shot), then
+  0x407550 at 0x4023c6 unless [0x4db008] & 0xc, whose first call is 0x46d300 (0x40757c) and which calls 0x46d3d0
+  later (0x40767c). One logic step, one 0x46d300, one 0x46d3d0 a drawn frame: the stream's length is per frame, as
+  `proj.c` has it. 0x46d3d0's segment is the gun's forward axis (the matrix's third row, +0x18 of 0x42e6d0's copy at
+  +0x160 .. +0x168) with the fall term: a point a unit, so 19 points at most reach about 19 units.
+- **0x458710's ammunition** (0x4587e2 .. 0x458812): `[W + 0x18] -= n`, kept at 0 or more, unless [0x4db474] == 1 and
+  the weapon's car is 0x423fc0's in single player (an unlimited-ammunition option, not rebuilt).
+- **0x413570 (the drivers' clear line)**: after the ground (0x45cfd0), the collision lists 0x46b1e0 / 0x46b230 - the
+  shots' lists - skipping 0x42e570's classes (1, 8, 9) and the target: the object's sphere (0x471b30, radius + 3 at
+  0x41370a) against the segment (0x46a1d0), then 0x476610 with growth 3.0 (`push 0x40400000`, 0x413768) and faces 0
+  (0x413762); any hit refuses. Not rebuilt: `combat_blocked` keeps classes 2, 7, 10 without the growth (KNOWN_ISSUES).
+
+## The car's equipment: passive specials, add-on and weapon damage (the "specials2" work) - `special.c`, `wreck.c`, `combat.c`, `hud.c`
+
+Every car keeps its add-ons now (`special.c`, one set per entity). The component slots of the vehicle record
+(+0x3a8 + 4 x slot) hold, besides wheels / driver / engine / suspension / brakes (0 - 9), the .VCF's weapons (10 - 16)
+and the add-ons (17 - 19). A slot's hit points and maximum come from its class (tables 0x42c434 / 0x42c474 in
+0x42bf90 and 0x42d1c4 / 0x42d204 in 0x42d0a0, by class - 20): 20, 21, 23 record +0 / +4; 22, 30 +4 / +8; 24 (add-on)
++8 / +0xc; 50 (weapon) 0x456890 / 0x4568d0 (the weapon table's W+0xc and the type's T+0x5c, found by W+8 = the slot's
+entity). Damage functions (class table 0x4d3c20, +0x28): 24 -> 0x42d8a0, 50 -> 0x456110 (class 50 has no record
+of its own: +4 / +8 empty).
+
+| Address | What it does | In the port |
+|---|---|---|
+| 0x4863d0 (at 0x486915 .. 0x48696e) | after a WEPN weapon is made: its root entity (context +0xa0 = W+8) into the first empty slot 10 .. 16 | `combat_weapon_comp` (weapon j = slot 10 + j: the .VCF's weapons in order; hand guns are never slots) |
+| 0x4863d0 (0x4864ba .. 0x48657d) -> 0x454c20 | the group record from the hardpoint (0x487020's 0xfc record): +0 mount (+0xb0), +8 a (+0xb4), +0xc b (+0xb8, or 3 when GDFC +0x14 >= 10), +0x10 a matrix of the rows +0xbc .. +0xdc and the position +0xe0 .. +0xe8 as doubles | `combat_weapon_comp`'s a, b, x |
+| 0x455140 (weapon entity, out) | the weapon's group (W+0x10 set, W+0x14 index): out +0 mount (group +0), +4 group +4, +8 .. +0x47 the matrix, +0x48 a, +0x4c b, +0x50 group +0; 3 when the entity is not a weapon, else 1 | used by `wreck.c` car_setup |
+| 0x4294e0 (0x429770 .. 0x4298a6) | slots 10 - 15 (not 16): a weapon goes into the regions of a mask - b 3: 0x7f; b 1: 0x67 if x < 0, 0x79 if x > 0, else 0x7f; otherwise by a (table 0x429c38): 1 -> 3 / 9 / 1, 2 -> 0x20 when b is 4, else 0x24 / 0x30 / 0x20, 3 -> 0x10, 4 -> 4, else none (x < 0 / x > 0 / 0) | `wreck.c` car_setup |
+| 0x4294e0 (0x4298ac .. 0x429907) | slots 17 and 18 (not 19): a filled one into the one region rand() % 7 | `wreck.c` car_setup (wreck.c's rand stream) |
+| 0x4294e0 (0x429a83 .. 0x429bf1) | the player's car (0x42e620, single player): for slots 0 - 0x17, classes 20 - 30 (table 0x429c64): both hit point words x 4.0, ftol - an add-on's +8 / +0xc too; weapons (class 50) are left alone | `special_car_made` (add-ons), `wreck.c` (its own) |
+| 0x42bf90 (start) | the first of +0x3ec, +0x3f0, +0x3f4 of class 9 (0x42d920) that 0x42d940 allows: rand() % 100 < 10 clears the blow's types (word +4) and returns 0 | `comp_hit`, `special_cup_holders` |
+| 0x42bf90 (0x42c052 .. 0x42c107, 0x42c1cc .. 0x42c22e) | a slot's hit points / maximum by class as above (0x456890 / 0x4568d0 for weapons); the pick redrawn while the slot is empty or 6 | `slot_get` |
+| 0x42d0a0 (vehicle) | the share: the sum of hit points over the sum of maxima, slots 0 - 0x13 (fild / fild / fdivp) | `comp_share` |
+| 0x42d8a0 (add-on, blow) | for each counted amount: amount > +8 (signed): +8, +4 (uses), +0x10 (running) = 0 and return 1; else +8 -= amount. The blow's amounts are never changed | `special_damage` |
+| 0x456110 (weapon entity, blow) | the weapon (W+8 = it); for each counted amount: amount > W+0xc (unsigned): amount -= W+0xc, W+0xc = 0, result 1 (the loop goes on); else W+0xc -= amount, amount = 0 | `combat_weapon_damage` |
+| 0x456830 (weapon index) | (float) W+0xc / T+0x5c (u64 fild each); 0 for no weapon | `weapon_share`, `wgroup.c` usable |
+| 0x455560 | single player: the turret's step factor W+0xc / T+0x5c (fild, fild, fdivp, fstp float); multiplayer 1 | `turret_wear` |
+| 0x42bac0 (vehicle, side, blow, ...) | the chassis multiplier: sides 0 and 3, 2.0 (0x4a59ac) with a usable class 5 (Structo Bmpr) else 1.0; any side + 0.1 (0x4a59cc) with a usable class 7 (Mud Flaps); the armour multiplier 1.1 (0x3f8ccccd) with a usable class 6 (Curb Feelers). A value holds ftol(value x m); a blow it can hold takes ftol(amount / m) off it | `special_armour`, `combat.c` vehicle_armour |
+| 0x471df0 (at 0x472242) | for each of the three add-on slots: class 3 (Blower) -> vehicle +0x128 = 1.25 (the engine's force factor: 0x474bf0 at 0x474e16, the drivers' 0x409cc0); class 8 (Heated Seats) -> 0x456640(car) | `special_car_made` (dyn.c power_scale) |
+| 0x456640 (car) | for groups 0 .. set +0x50 - 1 with a weapon: 0x4551d0's +0x44 (W+0x18) x 1.1 (0x4a61f8), ftol, written back with the hit points (+0x40 = W+0xc) as 0x4552a0 does (W+0x18 only if not -1) | `combat_more_ammo` |
+| 0x4551d0 (weapon index, out) | out: the gun's world matrix (0x42e6d0 of W+4), +0x40 W+0xc, +0x44 W+0x18, +0x48 on target (W+0x1c = 0, W+0x3c = W+0x40 = 1), +0x4c W+0x44, +0x50 the group's mount | (read for 0x456640) |
+| 0x40f410, 0x413b10, 0x458340 | the computer drivers' trigger and the weapons' frame: no test of W+0xc - a broken weapon of a computer car still fires | (`combat.c`, as before) |
+| 0x455d90 (0x455ebe .. 0x455fd9) | multiplayer only (0x461900): a damaged weapon jams - p = 1 - share - 0.3 (at most 0.5); when p > 0 and p x 32767 > rand(), the trigger (W+0x44) is cleared and ftol(dt x T+0x68) rounds go | not rebuilt (single player) |
+| 0x42dc00 -> 0x42dfc0 (car) | (from 0x4294e0, 0x4313f0, 0x44b9c0, 0x4809b0) zbks_.map (mode >= 6; else zbks_320.map and the names without "3"): for rows 0 - 2 (slots 17 - 19): housing (rand() / 32767 x 5, 0x4d5a68) at sp_bracket_<k>; with an add-on (class != 0): 0x4d5c18[k] = -1, the diode (ftol(+8 / +0xc x 100) against 0x4d5978: off 100, green 67 - 99, yellow 34 - 66, red 1 - 33, drk 0) at sp_diode_<k>; 0x4d5c08[k] = -1; the label (class 0 - 9: 0x4d58d8 "_on" names while uses > 0 and running, else 0x4d5838 "_off": sp_empty, radar, nitrous, blower, xaust, structo, curb, mud, heated, cuphldr) at sp_dymo_<k>; the uses' four digits into 0x4d5c28 / 38 / 48 / 58 and 0x42dcd0(record, k, 1) | `hud.c` build -> `special_row` |
+| 0x42d9d0 (car) | each frame (0x426b60): the labels again when 0x4d5c08[k] differs (always: it stays -1), the diodes when their row differs from 0x4d5c18[k], 0x42dcd0(record, k, 0) | `hud_tick` -> `special_row` |
+| 0x42dcd0 (record, k, draw) | the four counter wheels of +4 (ones, tens, hundreds, thousands): draw - as they are; else a wheel that differs from its digit steps back one (9 after 0) and is drawn: 0x481800(sp_num_<..>_<k>, 3top, 3bottom, digit x 0.1) | `special_wheels` |
+| 0x456c10 (set, group, weapon, draw) | the weapon's diode: ftol(W+0xc / T+0x5c x 100) against 0x4db480's rows; drawn at diode_<g> when the row differs from set +0x3c[g], or always with draw | `weapon_diode` (each frame from `hud_tick`, as 0x455d90's loop at 0x456046) |
+
+
+## Speed (the "perf" work)
+
+Nothing new was read from I76.EXE: the work makes the port's own drawing faster without changing a pixel (CHANGELOG,
+"perf"). What it relies on, for those who change the rasteriser or scene.c next: a world object's record is filed
+(key, bucket, face-tree tag) even when it is wholly off the picture, only its faces are not worked out
+(scene.c object_outside); swr.c's batch replays the drawing calls in order per block of rows, so anything that writes
+the picture during scene_draw must go through swr.c (swr_band, swr_clear_layer are there for that), not straight
+into swr_target.
+
+## The robustness pass (the "sweep" work)
+
+No new function was rebuilt. Read to decide what the port does with a car that cannot be made:
+
+| Address | What it does | Port |
+|---|---|---|
+| 0x462b90 | the melee's car maker: 0x41f320 makes the entity (none: returns 0 - "cannot create entity - The world is full!", 0x4dc55c, at 0x462cd2 after 0x423d30 fails); the definition from 0x5738b0 / 0x574988 + 64 x index by its kind argument; 0x485030 loads the car (0 -> "Interstate '76 cannot load vehicle %s" (0x4dc598) through 0x402c80 at 0x462c82 and returns 0) | melee.c `add_car` logs the line; game.c refuses the mission when it is the player's car (the port's own, ASSUMPTIONS.md) |
+| 0x402c80 | a bare `ret` in the retail build (the debug print, 1 byte) - so neither line above is shown, and 0x401290 goes on after 0x462b90 for the player's melee car (0x401c42 -> 0x401c4a, its result not tested) | melee.c's comment said "fatal there": corrected |
+
+## Roads and links for the route search (the "routes" work; rebuilt in `src/route.c`)
+
+**Road pieces (0x492d20, at RSEG load).** An RSEG of N cross-sections has N - 1 steps; s = N - 1 is halved, rounded
+up (`s = (s >> 1) + (s & 1)`), until it is at most 24. While more than 4 steps are left after the next piece, a piece
+of s + 1 cross-sections is made (pieces share their end cross-sections); then one piece for the rest if the rest is
+more than one step. An RSEG of 2 cross-sections gets no piece at all. The piece (0x2c bytes + the cross-sections):
++0 the RSEG's number (0x4eb6fc, counted per RSEG), +4 / +8 next / previous on the one list of all pieces
+(0x4eb6f8, appended in RSEG order), +0xc set on the RSEG's last piece, +0x10 the first word of the record 0x492d20
+is handed, +0x14 the count,
++0x18 / +0x1c / +0x20 the centre, +0x24 the radius, +0x28 the cross-sections (left xyz, right xyz). 0x4909e0 sets each
+cross-section's y from the terrain (0x491f00) and the centre to the middle of the box round all left and right
+points (+0x24: the farthest right or left point from it).
+
+**0x490f80(x, y, z, &piece, &index)**, the nearest road point: pieces in list order whose centre is no farther (in x
+and z, squared) than the current threshold go on a list of at most eight (when full, over its first entry), which is
+sorted farthest first, and the threshold becomes the first entry's distance - so only pieces no farther than the
+first one kept are looked at. Then every cross-section of each listed piece, farthest piece first, by its right-edge
+point, `<=` keeping the later. No pieces: piece 0. **0x41ae90**: two pieces (both non-null) of the same RSEG (+0).
+
+**0x412a00(cell x, cell z, goal x, goal z, driver)**, from 0x412db0 before its first node (the car's position
+rounded to the 10-unit grid as 0x412e04 does): both ends must be within 111 (squared) of the nearest cross-section's
+right or left point, on the same RSEG; then the two points, flagged road (1.0), go through 0x4116a0 and 0x411fb0
+stores the result: the search is never started (0x412db0 returns 0, found).
+
+**0x411310(pa, ia, pb, ib, out, &n)**, the lane points from one cross-section to another of the same RSEG:
+- 0x41ba40 the way: same piece, up if ib > ia (else down); otherwise up if pb is pa or follows it before the
+  RSEG's last piece.
+- 0x4111a0 how far that way, in cross-sections: same piece |ib - ia|; up: (pa's count - ia) + the counts of the
+  pieces between + ib; down: ia + the counts between + (pb's count - ib); a piece with no previous one: ia.
+- 0x4110f0 the RSEG's first and last pieces (back along +8 until the previous one is another RSEG's last; on along +4
+  to the +0xc one - "road loop off the end of the road" if there is none); returns 1 when the first right-edge point
+  and the last one are within 9 units (81 squared, x and z): the road closes on itself.
+- 0x411220(-way, dist, pa, ia, last, first, pb, ib) the other way through the seam: 0 for the same piece; counts
+  on from pa to the RSEG's end, then from its other end to pb, giving up (0) as soon as the count passes dist; 1
+  when the total stays under dist. Then 411310 goes that way.
+- The walk: 0x410b20 for the cross-section (lane 2.45 in from the right edge going up the piece, from the left going
+  down; the direction from the piece's next point, or at its end the previous one reversed), flag 1.0; stop when
+  0x41ada0 says this is b (same piece and index, or same RSEG and right points within 0.001 squared, 3D); else
+  0x41ac40 steps (across pieces; over cross-sections at the same place as the one it left - the shared ones - up to
+  10 times, "get_next_index in infinite loop" past that; 0 at the RSEG's end). Round the seam: down to the RSEG's
+  first cross-section, then from its last (less one when it is at the same place as the first); up to the last,
+  then from the first (the second when the first is at the same place as the last).
+
+**Links (0x4109b0, from 0x408cf0 at the mission's start).** The table 0x505570 (500 records of 40 bytes: +0 the key
+x * 100000 + z as a double, +8 / +0xc the point, +0x10 / +0x14 the other end, +0x18 the object entity, +0x1c / +0x20
+a binary tree from 0x50552c: greater keys to +0x1c) is cleared, then 0x4100a0 runs for every entity of class 12:
+- the deck: depth first from the object's entity (+0x64 children, +0x60 siblings, matrices multiplied down from the
+  identity at 0x4db298 by 0x4527c0; 0x40ffe0 for the children) to the first entity of class 13; its box +0x94 / +0xa0
+  with 5 taken off the low z and added to the high z, both corners into the world (0x452740): A and B.
+- by the deck's forward row: +z (> 0.9) - B.z up to the next multiple of 10 (`t + 10 - t % 10`, t the truncated
+  value: always up), A.z down (`t - t % 10`); -z (< -0.9) the other way round; +x / -x the same on x; otherwise
+  "bridge not orthoginal" (0x407470, a bare `ret`) and nothing.
+- across the deck from A to B in steps of 5 (sign from B > A; the first step only when |step + B - A| > 2.5, then
+  while |step + B - c| > 2.5): two records per step (0x40fe70: each coordinate floor(v + 0.5)): (c, A) -> (c, B)
+  and (c, B) -> (c, A). Only steps that land within half a unit of a multiple of 10 can ever match a search cell.
+
+**0x4126b0**, expanding a search node: the eight cells around it, then the record whose key is within 1 of
+round(x) * 100000 + round(z) (the tree: the first one inserted with that key) unless its object has flag 0x200: a
+ninth child at its other end (same g as the others; the step costs what the other end's surface costs, not
+diagonal), node +0x14 = 1, +8 = 9; else +0x14 = 0, +8 = 8. "Astar ran out of memory - path to long" (0x4a9338) is
+0x411a20's and 0x4116a0's 2,000-point report.
+
+**0x412420** runs 0x411850, 0x412030, 0x410e40, 0x4116a0 and **0x411a20** on every chain of three nodes or more (one
+node: that node; two: the two, as they are). 0x411a20(in, out, &n): for i up to n - 2, a point flagged 2.0 (a link)
+is looked up as above (no check for a missing record: `[eax + 0x18]` with eax 0 would fault); the deck found again
+as in 0x4100a0; with cf = 0x40f2d0(deck position, position + forward, point) and cr the same with the right row:
+cf < 0: shift by right x 7.55 if cr < -0.01, x -2.45 if cr > 0.01, else x 1.55; cf >= 0: x -7.55 if cr > 0.01,
+x 2.45 if cr < -0.01, else x -1.55 - both that point and the next. Out go the point, then points 5 apart towards the
+next (each flagged 2.0) while more than 5 from it, then the next point; i moves on by two. The last input point is
+always added at the end (twice when the last pair was a link). 0x411fb0 turns flag 1.0 into node +8 = 1 and 2.0 into
+node +0xc = 1 (the route's link flag, which 0x418ee0 reads).
+
+Strings: 0x4a92dc "bridge not orthoginal", 0x4a9314 "road loop off the end of the road", 0x4a9338 "Astar ran out of
+memory - path to long", 0x4d2ed0 "roadwar - get_next_index in infinite loop".
+
+## Rows 16 - 19 and the look ahead, re-read (the "routes2" work)
+
+Re-read whole against `src/ai.c` for the stuck / rolling cars: 0x4183a0 / 0x418400 / 0x418460 / 0x4184b0 (row 16),
+0x418a50 with 0x415690 and 0x415080 (17 -> 18), 0x4189c0 with 0x474eb0 / 0x474bf0 (the traction ring), 0x418500 with
+0x417910, 0x418660, 0x418850, 0x418ad0 (row 18), 0x418b60 (18 -> 19), 0x418ce0 / 0x418d70 / 0x418d80 (row 19),
+0x418290 (clsnTime), 0x418df0 / 0x418e70 / 0x418ee0 (the 17 pushes; 0x418ee0's surface table 0x419050: surfaces 2, 3,
+4, 7 -> cars only, 5 -> not, 6 -> the leg's heading within 1 rad), 0x419210 and 0x40a390 / 0x40a3c0 (row 17's run),
+0x41a070 / 0x41a0a0 with 0x4139f0 (row 30), 0x40cc10 (the dispatcher), 0x409020 (the reach), 0x40fc80 (the hurt time)
+and 0x46fe20 (the roof). All as the port has them but for:
+- 0x416a80 (the look ahead) starts the building sweep (0x4158c0) 0.3 below the predicted place along the predicted
+  matrix's up row (local +0x6c of the matrix 0x473590 hands back at +0x60), not 0.3 s back along the velocity (which
+  0x473590 hands back at local +0x34). `predict` now does so.
+- 0x417910 (row 18's entry, at 0x417987), 0x418660 (at 0x418830) and 0x41a0a0 (at 0x41a298, 0x41a540, 0x41a55a) take
+  the cruising speed through 0x409c90 (10 for class 9), as `cruise_of` does; the port used the record's value.
+- 0x417910 also sets +0x9d34 = now + 2 and +0x9d38 = 0x4182c0(car) before 0x418500 overwrites both (now + 4, and the
+  heading of nose x the new direction): no effect.
+- 0x474bf0 at a standstill (speed +0xac not over 1): the engine's push is power (engine +0x10) x 1/mass (+0xa8) x
+  +0x128, not divided by the speed, against the rear tyres' grip x friction x load / 4 - so 0x474eb0 hands back about
+  0.06 - 0.09 for the cars watched (T01 - T03) and 0x4189c0's four readings all fall under 0.1 until the car passes 1 unit a
+  second. Per frame in the original as in the port (KNOWN_ISSUES "Drivers locked in row 18").
+- "Far from the camera" (0x42b810 -> 0x4042c0(car, 25)): more than 25 + camera record +0x18 from the record's position
+  +0x160 (0x4a85e8); 0x43ca60 sets +0x18 = 600 x zoom x sqrt(1 + (+0x2c)^2) and +0x14 = far plane (+0x10) x zoom x
+  sqrt(1 + (+0x2c)^2). 0x404170 grades every object by the same two distances (2 beyond +0x18, 1 beyond +0x14).
+
+## The vehicle steps, the drivers' frame and the traction ring (the "routes3" work)
+
+Read to settle whether the drivers locked in row 18 (routes2) are the original's.
+- **The steps (0x429c70).** 0x4294e0 (a car's set-up) calls 0x451210(vehicle +0x444, 0.05): +0x444 = 1 / 0.05 = 20.
+  Each frame 0x451250 sets the count n = ftol(20 x dt) + 1 (dt = 0x4db12c), at most 20, and the step dt x table[n]
+  (0x55f748 + 4n: 1 / n, filled for n = 1 .. 19 by 0x450e90); 0x4512d0 hands the step out n times, each time
+  0x42b830 (controls) then 0x472360 (dynamics). So the frame is cut into n EQUAL steps, all under 0.05: 1/30 s and
+  1/60 s are one step, 0.05 s (20 frames a second) is two of 0.025, 0.06 two of 0.03. The port cut pieces of at most
+  0.05 and the rest (one step of 0.05 at 20 fps); `game.c` now counts as 0x451250 does. A car 0x4042c0(ent, 25)
+  grades 2 (or with flag 0x20) gets one 0x42b830 and the coarse step 0x473440 with the whole dt instead, and +0x444
+  is set again to 20 (0x451210 at 0x429d3b).
+- **The frame's order (0x401290).** 0x469db0 (collisions) at 0x401fef; ...; 0x425a20 at 0x402333 (every object's
+  class +0xc function: vehicles 0x429c70, all the cars' steps); 0x425b00 at 0x40234f; 0x409020 at 0x402359 (the
+  drivers); the camera's update (call [0x4a8478]) at 0x402387. The drivers run once a frame after every car has
+  stepped; the camera moves after them.
+- **Where the readings are taken.** 0x4189c0 is a push test of the rows (no direct callers); push tests run only in the
+  dispatcher 0x40cc10, which is called from 0x40d0d0 (the script's actions: goto, follow, attack ...) and 0x408e20
+  (melee). 0x40d0d0 runs under 0x40ebb0 (one machine, at most 800 instructions), 0x40ef00 (every machine), called
+  once from 0x409020 (0x409368); the frame counter 0x505518 that indexes the ring goes up at 0x40937c (0x40fad0),
+  after the script. 0x42b830 (the per-step controls) calls none of them. So the four readings are four FRAMES, one
+  per pass of 0x401290, with n steps between them: at 30 or 60 frames a second one step of the frame's dt, as the
+  port has it.
+- **0x474eb0 has no dt.** Its six halvings call 0x474bf0 with the car's speed +0xac (written by 0x472360 at 0x47243b
+  from 0x473600's speed, or 0x473440 at 0x4734d9) and no time; 0x42b810 (0x4042c0(car, 25) == 2) hands back dir
+  itself, as does class 9 (0x474ecc). 0x474fb0 the same (0x474fd5, 1.0).
+- **"Far" (0x4042c0).** +0x2c of the camera record is tan(fov / 2): 0x43c8a0 calls 0x452a70(fov x 0.5), which hands
+  back sin in eax and cos in edx (fsincos), and stores sin / cos at local +0x8c = record +0x2c. With 0x43ca60's
+  +0x18 = 600 x zoom x sqrt(tan^2 + 1) = 600 x zoom / cos(fov / 2), a car is "far" beyond 25 + 848.5 = 873.5 units of
+  the camera at zoom 1 and a field of view of pi / 2. ASSUMPTIONS' "more than 25 from the camera" (the predict row)
+  was this misread.
+- **The harness's own car.** i76sim's -chase / -attack / -goto ran the player's car's driver before that car's step
+  (game_tick); the original runs every driver from 0x409020 after all the steps. It now runs after the script's
+  machines (`pilot_order`). The computer's cars were already stepped first and driven after.
+- **So the lock is the original's at 30 frames a second and more.** From a standstill the readings go up one step a
+  frame (0, 0.23 - 0.31, 0.48 - 0.62, 0.69 - 0.93 units a second for the cars watched in T03 and T08), all four under
+  0.1, and row 18 is pushed; nothing in the steps, the readings' timing or the order differs from the port. At 20
+  frames a second (two steps of 0.025 a frame) the fourth reading comes at about 1.4 units a second, as routes2 found.
+  The ring is reset to 1 only by 0x418ad0 (row 18's leave); a restart of the stack (a new target, 0x40cc10 at
+  0x40ce8d) runs no leaves, so the ring keeps its last readings and the next reading can push 18 at once - as the
+  port does.
+
+## Helicopters (class 9; the "heli" work) - `heli.c`
+
+The class table 0x4d3c20's class-9 row: create 0x431390, set-up 0x4313f0, frame (+0xc) 0x4314a0, +0x1c 0x431d70 (the
+car's 0x42a740), physical record (+0x20) 0x431d90 (copies 0xf dwords from vehicle +0xa4: mass, speed, velocity ... -
+the car's), collisions (+0x24) 0x431dc0 (falls into 0x431dcc -> the car's 0x42a7a0, which keeps the contact at +0x38),
+damage (+0x28) 0x431c60, free (+0x30) 0x431c30. 0x431840 (from 0x464fc0) is the network copy of 0x4314a0 - not rebuilt.
+A helicopter never runs the car step 0x472360.
+
+| Address | What it does | In the port |
+|---|---|---|
+| 0x431390 | 0x429170 (the car's record), then +0x508 = a 0x18-byte record: +0 = +4 = 600, +8 = 1.0 / +4 (1 / 600), +0xc = +0x10 = +0x14 = 0; vehicle flags (+0x454) = 0x81 | `heli_new` |
+| 0x4313f0 | +0 = 0x424060(ent) (the collision record); record +0 = +4 = vehicle +0x138 (the front armour); 0x4761b0 (engine); the entity raised to the terrain (0x491f00) if under it; the player's (0x42e620) radar / HUD calls | `heli_new` (not the player's calls) |
+| 0x4314a0 | dt = 0x450e50. Vehicle +0x38 set (a contact 0x42a7a0 kept) and flags & 0x30 clear: record +0 = 0, flags \|= 0x10, spin +0xc8 = (0.2, 0, -0.5), 0x4540d0("x1_bldx1" 0x4d539c, ent, its place, 0). Flags & 0x20: done. Flags & 0x80 with throttle +0xe4 over 0.0001 (`cmp 0x38d1b717`): +0x14 = 20, 0x80 off. 0x431de0(ent, &flags, +0xbc, +0xac, &W, +0xc8, ent + 0x18, dt). Became 0x20: 0x4286c0(+0) (collision record +0x68 = -1, +0x70 = 0); the radar target / player calls (0x423fc0 ...); 0x4540d0("x1_bldx1") at 0x432a70(matrix) and again at +0x40 .. +0x50 (with ent as the last argument); 0x432920 / 0x4329b0(veh, side 0 .. 4, level 4) (the car's side state and paint tables 0x4d5ce8 / 0x4d5d00 / 0x4d5d18 - the same as 0x4d5428 / 0x4d5458 / 0x4d5470); 0x42e2d0(ent, 0x201); 0x45b0a0 on each child; ten 0x45c780(rand() % 2 ? "CHUNK1" : "CHUNK2", its place, (0, 0, 0), 15.0); 0x455370; 0x408bf0 (every driver's +0xa714 = 1); 0x4683c0(7, ent, 0); not the player's and not networked: 0x42b7d0(veh) (0x4763b0, 0x476480, 0x423eb0, 0x455370, 0x41f4b0(ent, "vhcl"): the entity freed), else 0x469cd0 and 0x4763b0 | `heli_tick`, `start_dying`, `died` (no skins: the body is hidden that frame; no 0x45b0a0, 0x408bf0, radar or network calls) |
+| 0x431de0 | the flight. P = place, V = A = velocity +0xbc, s = speed +0xac; F = the nose (+0x30) with y = 0, unit in x-z (0x4529a0); R = the right axis (+0x18) x and z, unit (y never set or read); W = 0. **Falling** (flags & 0x10): A = P, T = V; 0x4719a0(A, T, -9.8, dt); ground (0x477290) at A: unless ground + 0.5 < A.y, A.y = ground, T.y = 0; M = the matrix at A (0x432ab0) turned by the spin (0x471d40); V = T; P = M's place; ground at P equal to P.y: flags \|= 0x20. **Landed** (0x80): nothing moves. **Flying**: P.y under 10 (`cmp 0x41200000`, the world's y): record +0xc = +0x10 = 0; else each follows +0xe4 / +0xe0: within 0.005 (0x4a5d48), or dt negative or over 0.95, at once; else += (want - now) x dt. thr = +0xc x 20.2 (0x4a5d50), st = +0x10 x -20.2 (0x4a5d54). thr > 0 or the player's: W = F thr + R st (y = F.y thr = 0). Else -thr < s: W = A / s x thr + R st (y: A.y / s x thr); else s > 1: W = (R.x st - A.x, -A.y, R.z st - A.z); else s > 0: W = -A; else s = 0, A = 0, W = 0. s > 1: W += A s x -0.00155 (0x4a5d58). V = A; 0x471730(P, V, W, dt): P += (V + W dt / 2) dt, V += W dt. Not the player's and +0xc negative with V . A < 0: V = W = 0. G1 = ground at P: P.y < G1 -> V = W = 0, flags \|= 0x20. G2 = ground at P + 2 V; Y = +0x14 + (G2 > G1 ? G2 : G1); k = dt / 2: k negative or over 0.95 or \|Y - P.y\| < 0.005: P.y = Y, else P.y += (Y - P.y) dt / 2. **Not falling**: spin = 0; U = unit(W + (0, 19.6, 0)) (0x4a5d60); s >= 1 and F . V > 0: M = 0x452170(U, V), else 0x452170(U, F). Out: &W, +0xbc = V, +0xac = \|V\| (fsqrt), M's place = P (doubles), flags, matrix = M | `fly` |
+| 0x452170 | (up u, forward f): right = unit(u x f) (0x4529a0), up = u as given, forward = right x u, place 0 | `frame_from` |
+| 0x4719a0, 0x471730, 0x471d40, 0x432ab0, 0x432a70 | ballistic step (a.x += v.x dt, a.z += v.z dt, a.y += (v.y + g dt / 2) dt, v.y += g dt); the step with an acceleration; the turn by a spin (as wreck.c's); a matrix's place from floats; a matrix's place as floats | `fly`, `turn` |
+| 0x431c60 | damage: with a record and flags & 0x30 clear, for each type bit 0 .. 3 of the record's word +4 in turn: amount (+8 + 4k) over hit points (`cmp; jg`): hit points 0, flags \|= 0x10, spin (0.2, 0, -0.5), 0x4540d0("x1_bldx1", ent, its place, 0), return 1; else hit points -= amount | `heli_damage` (combat.c's vehicle_damage hands class 9 to it) |
+| 0x4328f0 | setHeliHeight: +0x14 = height; positive: flag 0x80 off | `heli_set_height` (sact.c) |
+| 0x40aea1 (0x40aae0, class 9) | health: +4 under 1: 100; else +0 x +8 x 100 (+8 stays 1 / 600 after 0x4313f0 changes +0 / +4) | `heli_health` (combat.c) |
+| 0x474ecc, 0x474fe5 | the tyres' limits: class 9 hands back the argument (0x474eb0) and 1 (0x474fb0) | `dyn.c` (`dyn_car.heli`) |
+| 0x4085b2 | the driver set-up: class 9 gets +0x9d14 = 0 (no look ahead) and skips 0x409be0 | `ai_car_ready` |
+| 0x409cdf | speed: 0x425be0's speed; thr = ((want - speed) x 1/dt (0x450e60) x 0.15 + speed^2 x 0.00155) x 0.0495049 (1 / 20.2); under -1: -0.999 (0xbf7fbe77); over 1: 0.999 | `heli_speed` |
+| 0x40a13d -> 0x409fe0 | heading: h into -pi .. pi once (`cmp 0x40490fdb`, `cmp 0xc0490fdb` unsigned); cur = 0x42e3f0 (0x422020); d = h - cur; cur < h: a = d, b = d - 2 pi, else b = d, a = d + 2 pi; x = the one of smaller size (b on \|b\| < \|a\|); e = -0.15 x; steer = sin(e) x (thr x dt x 20.2 + speed) x dt / (dt^2 x 20.2) (`fdivp` DE F9: st1 / st0); held to +-0.999 as the speed | `heli_steer` |
+| 0x40f6e3 | the route heading's look ahead is 24 for class 9 | `route_heading` |
+| 0x41d4ec | goto's search frame, class 9: +0x94 = 0, the route is one node (+0xa8 = 0, +0xac = 1, +0xb0 / +0xb4 = the path point +0xa0's x and z, +0xb8 = 0), state +0x84 = 0 | `heli_route` |
+| 0x41d6aa, 0x41d8a2, 0x41d43b | goto / evade / race: class 9 always asks the script's speed (+0x80), never the cruising speed for a turned wheel | `ai.c` |
+| 0x47bb20, 0x47ca60, 0x47eac0, 0x47ec60 | the texture loader: a .TMT whose flags (+0x2c) have bit 0 starts an animation - bit 1: 0x47eac0(ent, name, 1 / rate (+0x28), 0, the last dimension's size, 1): mode 0 (wraps), frame 0 shown, next = now + interval; each frame while now > next: next += interval, frame + 1. The rotors' blade101 / blade201 (flags 3, rate 10, 3 frames) | `rotor_scan`, `rotor_tick` (only flags 3; only on helicopters' models) |
+| 0x408d30 | (from the keys, 0x480800) every class-9 car but the player's gets setHeliHeight 25, 35, 45 ... in list order - a cheat key | not rebuilt |
+
+The drivers' other class-9 cases were already in ai.c / ai_combat.c (0x409c90 cruise 10, 0x418a50, 0x419450 /
+0x4195a0 720, 0x41a580, 0x41c250); 0x41c5c0 (class 9: 0) is a row of table 10 (0x4b555c), which nothing reaches.
+0x455560's x 6 turret rate for class 9 is turret.c's.

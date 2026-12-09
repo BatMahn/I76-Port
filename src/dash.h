@@ -83,6 +83,9 @@ enum {
  * takes it from I76PLYR.DEF or the machine's speed preset at 0x4daf38, which gives 1 on the fastest machines) */
 dash *dash_new(game *g, int dash3d);
 void dash_free(dash *d);
+/* detail: the Rear Mirror option (0x5e14dd: 0 off, 1 low, 2 high) at the start - 0 leaves the mirror off (0x471060);
+ * low's objects-only view (0x471390 mode 1) is not rebuilt: low draws as high */
+void dash_mirror_option(dash *d, int option);
 /* 0x407010: the view for a code (see above). 0 when done; 1 when the original's own rules refuse it (binoculars
  * outside the cockpit, PRESET_VIEW_5 without a shot in flight, 11 / 12 without a radar target, the stack full); -1
  * for a code that is not a view, for no player, and while the script holds the camera (kind 5 refuses every code) */

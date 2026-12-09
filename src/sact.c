@@ -15,6 +15,7 @@
 #include "game.h"
 #include "stab.h"
 #include "ai_combat.h"
+#include "heli.h"
 
 /* a class-7 entity's record (0x432ad0: 0xa0 bytes) as far as the gate code reads it */
 typedef struct {
@@ -402,7 +403,7 @@ int sact_action(game *g, int m, int id, int argc)
         if (g->ent[e].def->cls != 9) { slog(g, "setHeliHeight: %s is not a helicopter", g->ent[e].def->name); return -1; }
         s->veh[e].height = (float)*h;
         s->veh[e].has_height = 1;
-        if (s->veh[e].height > 0) g->ent[e].car.flags &= ~0x80u;
+        heli_set_height(g, e, (float)*h);          /* heli.c: 0x4328f0 (+0x14, flag 0x80) */
         return -1;
     }
     case FSM_SETARTILLERY: case FSM_SETARTILLERYRATE: {

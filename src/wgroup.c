@@ -188,10 +188,12 @@ unsigned wgroup_frame(wgroup_set *s, int fire, int cyc, int link, const int hp[5
 
 static int usable(void *ctx, int k)
 {
-    /* the weapon's hit points (W+0xc) over its type's (+0x5c) above 0: the port's weapons take no damage */
-    (void)ctx;
-    (void)k;
-    return 1;
+    /* the weapon's hit points (W+0xc) over its type's (+0x5c) above 0 (0x456830 on the x87: fcomp 0, "not equal";
+     * 0 / 0 is unordered and counts as 0) - wreck.c's 0x42bf90 lowers them through combat.c */
+    const game *g = ctx;
+    int hp = 0, hp_max = 0;
+    if (!combat_weapon_hp(g, g->player, k, &hp, &hp_max)) return 1;
+    return hp > 0;
 }
 
 void wgroup_build(const game *g, wgroup_set *s)

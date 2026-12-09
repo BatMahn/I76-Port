@@ -16,7 +16,7 @@
  *     the axis is within 0.005); within 0.2 on all three it stops, at the end, and the ends swap - the next trigger
  *     takes it back. A class-7 object (T12's bcaikgat) takes over its class-7 child's record and moves whole.
  *   setHeliHeight (case 68 -> 0x40b340 -> 0x4328f0): class 9 only; the vehicle's +0x508 record +0x14 = height,
- *     and a positive height clears vehicle flag 0x80. Kept for the helicopters' flight (0x4314a0, not rebuilt).
+ *     and a positive height clears vehicle flag 0x80 - heli.c's record (heli_set_height), read by the flight 0x431de0.
  *   setArtillery / setArtilleryRate (cases 93 / 94 -> 0x429080 / 0x4290a0): the +0x508 record's +0x4c (on, 1 at
  *     creation by 0x4288c0) and +0x50 (rate, 5). The class-8 guns' firing at the player that reads them
  *     (0x428e80) is rebuilt here: each live class-8 object with +0x4c on asks its first weapon's aim test at the

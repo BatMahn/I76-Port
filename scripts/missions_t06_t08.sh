@@ -25,14 +25,17 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t06 ]; then
   V="$V 9365:43704:20 9399:43741:20 9437:43774:20 9462:43818:20 9465:43865:20 9455:43900:20 9400:43901:20 9349:43906:20 9299:43917:20"
   V="$V 9252:43937:20 9214:43970:20 9186:44012:20 9168:44060:20 9158:44110:20 9152:44161:20 9148:44212:20 9146:44263:20 9145:44314:20"
   V="$V 9145:44366:20 9145:44417:20 9145:44465:20 9145:44515:15 9145:44565:10 9150:44615:8 9185:44665:6"
-  echo "t06:"; $SIM "$DIR" t06 1500 -release 34 3000 -via "$V" -aimat "enemy1,enemy2,enemy3,enemy4,enemy5,enemy6" 40 \
+  # routes3: the gunner holds 30 from its mark (was 40: with the routes the creepers out-fight it there)
+  echo "t06:"; $SIM "$DIR" t06 1500 -release 34 3000 -via "$V" -aimat "enemy1,enemy2,enemy3,enemy4,enemy5,enemy6" 30 \
     -aimfire 12 | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t07 ]; then
   # west on road 8 (through gate1, which the script opens at the start: triggerGate) and road 4 to the roadblock;
   # the gunner at the police until six are dead (the script then opens gateblock and gate1 again), then, once the
-  # gate has had 20 s to slide open, road 5 west to navblock
+  # gate has had 20 s to slide open, road 5 west to navblock. (heli: the gunner held 60 from its mark, not 40 - with
+  # the helicopter flying (heli.c) the old 40 lost the car to the police at 1005 s. land: with the routes as well the
+  # 60 lost it at 1023 s, and 40 wins again)
   V="2827:48007:25 2774:48006:25 2722:48000:25 2670:47992:25 2621:47980:25 2571:47967:25 2522:47950:25 2475:47931:25 2424:47924:25"
   V="$V 2374:47930:25 2324:47943:25 2274:47957:25 2223:47967:25 2172:47970:25 2123:47959:25 2078:47934:25 2031:47914:25 1981:47906:25"
   V="$V 1930:47914:25 1883:47932:25 1838:47957:25 1792:47977:25 1743:47969:25 1698:47946:25 1653:47923:25 1606:47905:25 1556:47892:25"
@@ -45,8 +48,7 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t07 ]; then
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t08 ]; then
-  # roads 13 and 8 west to Plains and the warehouse (within 80: objective 1), then the original's attack driver
-  # (-attack) on the creepers, nearest first
+  # roads 13 and 8 west to Plains and the warehouse (within 80: objective 1), then the gunner at the creepers
   V="3952:47656:30 3900:47657:30 3849:47662:30 3798:47672:30 3750:47695:30 3709:47721:30 3659:47733:30 3608:47729:30 3559:47714:30"
   V="$V 3513:47692:30 3468:47666:30 3425:47638:30 3382:47611:30 3337:47589:30 3288:47575:30 3237:47570:30 3187:47572:30 3136:47574:30"
   V="$V 3085:47575:30 3030:47575:30 2951:47575:30 2900:47573:30 2849:47574:30 2806:47598:30 2781:47642:30 2755:47685:30 2708:47707:30"
@@ -54,7 +56,10 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t08 ]; then
   V="$V 2187:47700:30 2135:47700:30 2084:47706:30 2034:47721:30 1982:47729:30 1927:47732:30 1870:47732:30 1814:47730:30 1761:47725:30"
   V="$V 1708:47720:30 1657:47713:30 1610:47697:25 1566:47673:20 1510:47670:20 1460:47670:15 1400:47670:12 1380:47640:10 1380:47600:10"
   V="$V 1380:47580:8 1345:47575:8"
-  A=""
-  for e in enemy3 enemy5 enemy1 enemy2 enemy4 enemy6 enemy7; do A="$A -attack $e@124"; done
-  echo "t08:"; $SIM "$DIR" t08 1800 -release 4 124 -via "$V" $A | show
+  # land: with the routes and the helicopter the original's attack driver (-attack, and routes3's wait at whcam) killed
+  # none of them before enemy3's shots brought the warehouse down (489 s); instead the keys' gunner stays on the keys
+  # after the drive, at the nearest creeper, leading its marks (-aimlead 175), closing in at up to 15 and holding fire
+  # while a structure stands within 40 behind the mark (-aimsafe: its own shots had put 755 into the warehouse)
+  echo "t08:"; $SIM "$DIR" t08 1800 -release 4 3000 -via "$V" -aimat "enemy1,enemy2,enemy3,enemy4,enemy5,enemy6,enemy7" 20 \
+    -aimfire 12 -aimlead 175 -aimsafe 40 -aimspeed 15 | show
 fi

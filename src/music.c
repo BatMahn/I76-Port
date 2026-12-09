@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "game.h"
+#include "sfx.h"
 
 #define DEFAULT_LEVEL 3         /* 0x44d660: 0x5e14de = 3 */
 #define POLL_MS       60000.0   /* 0x468830: 0xea60 (0x1388 in game state 6, which a mission is not: 0x401290 sets 5) */
@@ -138,7 +139,8 @@ static int open_track(music *m, int t)
             m->rate = (int)le32(b + 4);
             m->align = (int)le16(b + 12);
             m->bits = (int)le16(b + 14);
-            fmt_ok = tag == 1 && m->chans >= 1 && m->rate > 0 && (m->bits == 8 || m->bits == 16 || m->bits == 24 || m->bits == 32) &&
+            fmt_ok = tag == 1 && m->chans >= 1 && m->rate > 0 && m->rate <= 384000 &&   /* sweep: a damaged header's rate (the mix sums rate / 22,050 frames in an int) */
+                      (m->bits == 8 || m->bits == 16 || m->bits == 24 || m->bits == 32) &&
                      m->align == m->chans * m->bits / 8;
         } else if (!memcmp(h, "data", 4)) {
             if (!fmt_ok) break;
@@ -274,6 +276,7 @@ void music_frame(game *g, float dt)
     if (!snd_music_tried(g->sound)) {
         m = music_open_game(i76fs_dir(g->fs));
         snd_set_music(g->sound, m);
+        if (m && sfx_music_level(g) >= 0) music_set_level(m, sfx_music_level(g));   /* detail: the options' level */
         if (!m) say(g, "no music folder (or no TrackNN.wav in it)");
         else mission_start(g, m);
     }

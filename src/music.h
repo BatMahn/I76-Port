@@ -33,7 +33,7 @@
  * The port's folder (FOLDER_SETUP.md): "music" in the game folder, TrackNN.wav (NN = the CD's track number, 02 the
  * first song; any case; "Track2.wav" too). The disc's last track is the highest number found; a number with no file
  * (the data track 01, or one not ripped) cannot be started (as MCI cannot play the data track) and is skipped when a
- * run of tracks reaches it. WAV only: PCM 8, 16, 24 or 32 bits, mono or stereo, any rate (a CD rip is 16-bit stereo
+ * run of tracks reaches it. WAV only: PCM 8, 16, 24 or 32 bits, mono or stereo, any rate up to 384,000 (a CD rip is 16-bit stereo
  * at 44,100 Hz), resampled to the mix by averaging (or holding, upward).
  */
 #ifndef I76_MUSIC_H

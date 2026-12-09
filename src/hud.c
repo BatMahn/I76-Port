@@ -18,6 +18,7 @@
 #include "defs.h"
 #include "radar.h"
 #include "radarcam.h"
+#include "special.h"
 #include "tex.h"
 
 typedef struct { int w, h; uint8_t *p; } himg;   /* palette indices, rows top first */
@@ -65,6 +66,10 @@ struct hud {
     int     digit[HUD_SLOTS][4];  /* 0x4dc258 / 0x4dc270 / 0x4dc288 / 0x4dc2a0: what each counter wheel shows */
     int     row_weapon[HUD_SLOTS], row_turret[HUD_SLOTS];   /* radar: the panel's rows are the weapon groups (0x4561f0) */
     int     row_on[HUD_SLOTS];    /* the label drawn: 1 "_on", 0 "_off", -1 none */
+    /* specials panel (0x42dfc0 / 0x42d9d0): per row the diode drawn (0x4d5c18), the label's running state drawn
+     * (the port's; 0x4d5c08 stays -1 in the original, which redraws the label every frame) and the counter wheels
+     * (0x4d5c28 / 0x4d5c38 / 0x4d5c48 / 0x4d5c58) */
+    int     sp_diode[HUD_SPSLOTS], sp_label[HUD_SPSLOTS], sp_digit[HUD_SPSLOTS][4];
     /* radar (0x41ff50: range 1, on; 0x41fff0: sweep record, 29 steps to the turn) */
     int     range, sweep, sweep_prev, steps, radar_drawn;
     double  sweep_time;
@@ -343,6 +348,82 @@ hud *hud_new(game *g)
 
 static void gauges(hud *h, const game *g);
 
+/* 0x456c10 / 0x42dfc0's diode row: ftol(hp / max x 100) against the rows (0x4db480 / 0x4d5978: off 100, green
+ * 67 - 99, yellow 34 - 66, red 1 - 33, drk 0); -1 when no row holds it */
+static int diode_row(int hp, int hp_max)
+{
+    static const int lo[5] = { 100, 67, 34, 1, 0 }, hi[5] = { 100, 99, 66, 33, 0 };
+    if (hp_max <= 0) return -1;
+    int pc = (int)((double)(uint32_t)hp / (double)(uint32_t)hp_max * 100.0);   /* (fild, fdivp, fmul 100, ftol) */
+    int row = -1;
+    for (int r = 0; r < 5; r++)
+        if (lo[r] <= pc && pc <= hi[r]) row = r;   /* (the loop goes on: the last row that holds it) */
+    return row;
+}
+
+/* 0x456c10(set, group, weapon, draw): the weapon's diode when its row differs from the one drawn, or always */
+static void weapon_diode(hud *h, const game *g, int k, int draw)
+{
+    int wk = h->row_weapon[k], hp = 0, hp_max = 0;
+    if (wk < 0 || !combat_weapon_hp(g, g->player, wk, &hp, &hp_max)) return;
+    int r = diode_row(hp, hp_max);
+    if (r < 0 || (r == h->wdiode[k] && !draw)) return;
+    char dst[24];
+    snprintf(dst, sizeof dst, "%s%d", nm(h, "3diode_"), k + 1);
+    put(h, &h->bk, h->lo ? "zbk_320.map" : "zbk_.map", dst, nm(h, diode_name[r]));
+    h->wdiode[k] = r;
+}
+
+/* the specials' labels by class (0x4d5838 off, 0x4d58d8 on; 16-byte names, classes 0 - 9) */
+static const char *const sp_off[10] = { "3sp_empty_off", "3radar_off", "3nitrous_off", "3blower_off", "3xaust_off",
+                                        "3structo_off", "3curb_off", "3mud_off", "3heated_off", "3cuphldr_off" };
+static const char *const sp_on[10] = { "3sp_empty_on", "3radar_on", "3nitrous_on", "3blower_on", "3xaust_on",
+                                       "3structo_on", "3curb_on", "3mud_on", "3heated_on", "3cuphldr_on" };
+
+/* 0x42dcd0(add-on, row, draw): the four counter wheels of the add-on's uses (+4) - drawn as they are (draw), or each
+ * that differs from its digit stepped back one (9 after 0) and drawn */
+static void special_wheels(hud *h, int k, int uses, int draw)
+{
+    static const char *const wheel[4] = { "3sp_num_ones_", "3sp_num_tens_", "3sp_num_hunds_", "3sp_num_thous_" };
+    int want[4] = { uses % 10, uses / 10 % 10, uses / 100 % 10, uses / 1000 % 10 };   /* (idiv: C's truncation) */
+    char dst[24];
+    for (int w = 0; w < 4; w++) {
+        if (want[w] == h->sp_digit[k][w] && !draw) continue;
+        if (!draw && --h->sp_digit[k][w] == -1) h->sp_digit[k][w] = 9;
+        snprintf(dst, sizeof dst, "%s%d", nm(h, wheel[w]), k + 1);
+        roll(h, &h->bks, h->lo ? "zbks_320.map" : "zbks_.map", dst, nm(h, "3top"), nm(h, "3bottom"), (float)h->sp_digit[k][w] * 0.1f, 1);
+    }
+}
+
+/* 0x42dfc0 (draw: the set-up, after the row's housing) and 0x42d9d0 (each frame) for row k's add-on */
+static void special_row(hud *h, const game *g, int k, int draw)
+{
+    const special_set *s = special_peek(g, g->player);
+    if (!s || k >= s->n || !s->cls[k]) return;
+    const char *map = h->lo ? "zbks_320.map" : "zbks_.map";
+    char dst[24];
+    int cls = s->cls[k];
+    /* the diode: the hit points (+8) over the maximum (+0xc), when its row differs from the one drawn */
+    int r = diode_row(s->hp[k], s->hp_max[k]);
+    if (r >= 0 && (draw || r != h->sp_diode[k])) {
+        snprintf(dst, sizeof dst, "%s%d", nm(h, "3sp_diode_"), k + 1);
+        put(h, &h->bks, map, dst, nm(h, diode_name[r]));
+        h->sp_diode[k] = r;
+    }
+    /* the label: "_on" while running (+0x10) with uses left (+4 > 0) */
+    int run = s->uses[k] > 0 ? s->running[k] : 0;
+    if ((draw || run != h->sp_label[k]) && cls >= 0 && cls < 10) {
+        snprintf(dst, sizeof dst, "%s%d", nm(h, "3sp_dymo_"), k + 1);
+        put(h, &h->bks, map, dst, nm(h, run ? sp_on[cls] : sp_off[cls]));
+        h->sp_label[k] = run;
+    }
+    if (draw) {
+        int u = s->uses[k];
+        h->sp_digit[k][0] = u % 10; h->sp_digit[k][1] = u / 10 % 10; h->sp_digit[k][2] = u / 100 % 10; h->sp_digit[k][3] = u / 1000 % 10;
+    }
+    special_wheels(h, k, s->uses[k], draw);
+}
+
 /* (re)build the panels for the hi-res or the 320 x 200 art (0x426410, 0x4561f0, 0x42dc00) */
 static void build(hud *h, const game *g, int lo)
 {
@@ -387,10 +468,9 @@ static void build(hud *h, const game *g, int lo)
         if (wk < 0 || wk >= n || wk >= h->nweap) continue;
         h->row_weapon[k] = wk;
         h->row_turret[k] = ws.facing[wk] == 4;   /* W+0x4c == 4 */
-        /* 0x456c10: the diode by the weapon's hit points in percent (the port's weapons take no damage: 100) */
-        h->wdiode[k] = 0;
-        snprintf(dst, sizeof dst, "%s%d", nm(h, "3diode_"), k + 1);
-        put(h, &h->bk, bkmap, dst, nm(h, diode_name[0]));
+        /* 0x456c10(set, group, weapon, 1): the diode by the weapon's hit points in percent */
+        h->wdiode[k] = -1;
+        weapon_diode(h, g, k, 1);
         /* 0x4569b0: the label, "_on" when the weapon's group (W+0x14) is one of the selection's first five */
         int on = 0;
         for (int s = 0; s < 5; s++) on |= ws.sel[s] >= 0 && ws.sel[s] == ws.group_of[wk];
@@ -409,13 +489,16 @@ static void build(hud *h, const game *g, int lo)
             roll(h, &h->bk, bkmap, dst, nm(h, "3top"), nm(h, "3bottom"), (float)h->digit[k][w] * 0.1f, 1);
         }
     }
-    /* the specials panel (0x42dfc0): a housing per row; the port's cars have no specials, so nothing else */
+    /* the specials panel (0x42dfc0): a housing per row (slots 17 - 19: the car's add-ons), then for an add-on its
+     * diode, label and counter */
     const char *bksmap = lo ? "zbks_320.map" : "zbks_.map";
     for (int k = 0; k < HUD_SPSLOTS; k++) {
         int r = (int)((float)msrand(h) * 3.05185e-05f * 5.0f);
         snprintf(dst, sizeof dst, "%s%d", nm(h, "3sp_bracket_"), k + 1);
         snprintf(src, sizeof src, "%s%d", nm(h, "3housing"), r + 1);
         put(h, &h->bks, bksmap, dst, src);
+        h->sp_diode[k] = h->sp_label[k] = -1;
+        special_row(h, g, k, 1);
     }
     gauges(h, g);
 }
@@ -627,6 +710,7 @@ void hud_tick(hud *h, const game *g)
                     h->row_on[k] = on;
                 }
             }
+            weapon_diode(h, g, k, 0);   /* 0x455d90 -> 0x456c10(set, group, weapon, 0) */
             int want[4] = { ammo[wk] % 10, ammo[wk] / 10 % 10, ammo[wk] / 100 % 10, ammo[wk] / 1000 % 10 };
             for (int w = 0; w < 4; w++) {
                 if (want[w] == h->digit[k][w]) continue;
@@ -636,6 +720,9 @@ void hud_tick(hud *h, const game *g)
             }
         }
     }
+    /* the specials panel each frame (0x426b60 -> 0x42d9d0): labels, diodes, counters */
+    if (h->have_bks)
+        for (int k = 0; k < HUD_SPSLOTS; k++) special_row(h, g, k, 0);
     /* 0x4208f0 with the radar camera on (radarcam.c: target, flag 2, a turret's matrix, zradmask.map): 0x4210b0 only */
     if (radarcam_active(g) && h->ok_vdf) {   /* (h->ramp is made by the first hud_draw) */
         const himg *mask = get_img(h, "zradmask");
@@ -684,13 +771,14 @@ static void blit(const hud *h, swr_target *t, const himg *m, int x, int y, int s
 {
     if (!m || !m->p) return;
     int dw = sw > 0 ? sw : m->w, dh = sh > 0 ? sh : m->h;
-    for (int r = 0; r < dh; r++) {
+    /* perf: only the columns and rows inside the picture are visited (the others were skipped one by one) */
+    int c0 = x < 0 ? -x : 0, c1 = t->w - x < dw ? t->w - x : dw;
+    int r0 = y < 0 ? -y : 0, r1 = t->h - y < dh ? t->h - y : dh;
+    for (int r = r0; r < r1; r++) {
         int ty = y + r;
-        if (ty < 0 || ty >= t->h) continue;
         int sy = sh > 0 ? r * m->h / dh : r;
-        for (int c = 0; c < dw; c++) {
+        for (int c = c0; c < c1; c++) {
             int tx = x + c;
-            if (tx < 0 || tx >= t->w) continue;
             int sx = sw > 0 ? c * m->w / dw : c;
             uint8_t v = m->p[sy * m->w + sx];
             if (key && v == 255) continue;

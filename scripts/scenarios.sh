@@ -13,8 +13,8 @@ show() { grep -E "objective [0-9]+ done|mission (over|FAILED)" || true; }
 if [ "$ONLY" = all ] || [ "$ONLY" = s01 ]; then
   # a key at 1 s skips the intro (the script then puts the car at userport1); the keys east on road 36, north on 34,
   # west along 25 and 26, round road 24 to the truck stop, back along road 4 and over the bridge at (960, 49530) into
-  # the trailer park (the park stands in a ditch's ring: the bridge is the way in); then the gunner at the nearest of
-  # the ten trailers and, once they are all down, at the nearest of the creepers (enemy3, 4, 1, 2, 6 and the runner)
+  # the trailer park (the park stands in a ditch's ring: the bridge is the way in); then the gunner at the runner, the
+  # nearest of the ten trailers and, once they are all down, at the nearest of the creepers (enemy3, 4, 1, 2, 6)
   V="3337:49755:30 3388:49755:30 3448:49755:30 3519:49755:30 3581:49755:30 3638:49755:30 3680:49758:30 3700:49799:30"
   V="$V 3700:49859:30 3700:49912:30 3700:49970:30 3700:50027:30 3700:50084:30 3700:50139:30 3700:50191:30 3700:50245:30"
   V="$V 3700:50265:30 3697:50307:30 3687:50356:30 3673:50405:30 3655:50453:30 3635:50500:30 3611:50545:30 3583:50588:30"
@@ -36,26 +36,21 @@ if [ "$ONLY" = all ] || [ "$ONLY" = s01 ]; then
   V="$V 1241:49428:25 1183:49426:25 1128:49424:25 1074:49422:25 1021:49421:20 975:49420:15 960:49440:15 960:49482:15"
   V="$V 960:49530:15 960:49590:15 980:49638:15 1029:49655:15 1079:49664:15"
   T="trailer1,trailer2,trailer3,trailer4,trailer5,trailer6,trailer7,trailer8,trailer9,trailer10"
-  echo "s01:"; $SIM "$DIR" s01 1500 -anykey 1 -release 1 9999 -via "$V" -aimat "$T;enemy3,enemy4,enemy1,enemy2,enemy6,hate" 30 \
+  # land: with the routes the runner ("hate", parked in the park) drives out over the bridge at 60 a second once the
+  # trailers come under fire (objective 4, "Stop that runner!") and gets away (553 s); the gunner takes him first
+  echo "s01:"; $SIM "$DIR" s01 1500 -anykey 1 -release 1 9999 -via "$V" -aimat "hate;$T;enemy3,enemy4,enemy1,enemy2,enemy6" 30 \
     -aimfire 12 -aimspeed 12 -aimclear | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = s02 ]; then
-  # the race to the MondoBurger on the keys along roads 9, 11 and 8 (the race paths mntrace / mntrace2 cut across
-  # the hills), then the gunner at the six who come for the burger joint, holding fire while a building is in the way
-  # (it had put 4,000 of the MondoBurger's hit points into it); Taurus, stuck in the hills, is brought down by the
-  # script (tauryport)
-  V="3010:47395:25 2960:47395:25 2910:47395:25 2855:47397:20 2835:47438:25 2835:47490:30 2835:47542:30 2835:47590:30"
-  V="$V 2835:47655:30 2835:47711:30 2835:47768:25 2838:47820:20 2868:47859:20 2912:47884:20 2930:47930:20 2911:47974:20"
-  V="$V 2864:47993:20 2814:48006:20 2780:48039:20 2795:48087:20 2838:48113:20 2888:48124:25 2939:48130:25 2989:48137:25"
-  V="$V 3037:48154:20 3064:48195:20 3056:48244:20 3018:48276:20 2969:48291:25 2919:48298:25 2868:48303:25 2818:48312:20"
-  V="$V 2790:48351:20 2795:48400:20 2810:48445:25 2810:48490:25 2810:48590:30 2810:48645:30 2810:48696:25 2806:48747:25"
-  V="$V 2792:48796:25 2774:48844:25 2771:48894:25 2782:48944:25 2814:48982:25 2849:49018:25 2862:49068:25 2853:49119:25"
-  V="$V 2824:49161:25 2776:49176:25 2725:49173:30 2674:49164:30 2623:49153:30 2573:49142:30 2521:49136:25 2471:49143:25"
-  V="$V 2438:49180:25 2425:49230:30 2425:49280:30 2425:49331:25 2400:49373:25 2353:49394:25 2306:49414:25 2283:49458:25"
-  V="$V 2253:49498:25 2203:49514:25 2152:49525:30 2102:49539:25 2057:49563:25 2048:49611:25 2061:49660:25 2056:49710:25"
-  V="$V 2028:49753:25 1990:49788:25 1949:49818:25 1905:49844:25 1865:49875:25 1848:49923:30 1841:49975:30 1839:50026:30"
-  V="$V 1839:50079:30 1840:50131:25 1840:50160:20 1800:50165:20 1752:50166:20 1700:50150:15 1670:50120:10"
+  # the race to the MondoBurger on the keys, then the gunner at the six who come for the burger joint, holding fire
+  # while a building is in the way (it had put 4,000 of the MondoBurger's hit points into it). land: with the routes
+  # Taurus no longer sticks in the hills - his goto (mntrace at 63, mntrace2 at 65) keeps to the roads at up to 100 mph
+  # and he finishes at 122.7 s, ahead of the keys on roads 9, 11 and 8 (128 s at best); so the keys go across the low
+  # ground west of the hills (x 2000 - 2100, heights under 20: the hills' track is too rough above 40) and north past
+  # the ridge's west end to the finish (115 s)
+  V="2700:47550:40 2400:47700:50 2150:47900:50 2080:48300:50 2050:48800:50 2030:49200:45 1900:49450:40 1820:49800:45"
+  V="$V 1800:50000:40 1780:50140:30 1700:50150:15 1670:50120:10"
   echo "s02:"; $SIM "$DIR" s02 1500 -release 0 9999 -via "$V" -aimat "enemy1,enemy2,enemy3,enemy4,enemy5,enemy6" 40 \
     -aimfire 12 -aimclear | show
 fi
@@ -79,7 +74,10 @@ if [ "$ONLY" = all ] || [ "$ONLY" = s04 ]; then
   # a key at 1 s skips the intro (isKeypress: the intro's goto drives the car off the bridge at (3635, 50610) - the
   # drivers' routes have no links across bridges, KNOWN_ISSUES), then the keys over the bridge, down road 16, north on
   # 6, west on 7, south on 8 and west on 11 into Seminole, and the gunner at the nearest of the wrecking crew, holding
-  # fire while a building stands within 40 behind its mark; the fifth kill wins (the post office falls 4 s later)
+  # fire while a structure stands in the line or within 40 behind its mark, leading its marks (-aimlead 175) and firing
+  # only while a shot would meet the mark's box (-aimtest); the fifth kill wins. (t0913: since shots meet every
+  # structure class -aimclear / -aimsafe test the line against every class too - combat_shot_blocked - and the
+  # gunner had spent its rounds on trees, signs and houses and let the wreckers level the post office)
   V="3779:50577:15 3730:50595:20 3690:50616:20 3660:50615:20 3635:50613:20 3600:50614:20 3535:50615:20 3480:50615:25"
   V="$V 3428:50614:30 3376:50610:30 3324:50606:30 3270:50599:30 3220:50582:30 3173:50555:30 3126:50527:30 3075:50498:30"
   V="$V 3029:50471:30 2984:50445:30 2936:50417:30 2886:50388:30 2840:50361:30 2795:50333:30 2748:50310:30 2699:50294:30"
@@ -89,14 +87,17 @@ if [ "$ONLY" = all ] || [ "$ONLY" = s04 ]; then
   V="$V 2028:50623:25 2022:50571:25 2015:50518:25 2009:50466:25 2008:50414:25 2020:50364:25 2006:50314:25 2000:50265:20"
   V="$V 1939:50241:20 1888:50230:20 1836:50220:20"
   echo "s04:"; $SIM "$DIR" s04 1500 -anykey 1 -release 1 9999 -via "$V" -aimat "rammer,enemy1,enemy2,enemy3,enemy4,enemy7" 20 \
-    -aimspeed 30 -aimfire 12 -aimsafe 40 | show
+    -aimspeed 30 -aimfire 12 -aimsafe 40 -aimtest -aimlead 175 | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = s07 ]; then
-  # down road 15 to the convoy's road, then the gunner runs the munitions truck down at up to 60 units a second
+  # down road 15 to the convoy's road, then the gunner runs the munitions truck down at up to 50 units a second
   # (it is hit from behind until it blows up), then the escorts one by one; the 50cal held from 89 s on, the oil
   # slick and the gas launcher (rear) dropped behind whenever the gunner is on its mark
   V="2340:50100:20 2339:50136:20 2372:50174:20 2408:50210:20 2410:50265:20 2450:50290:30"
+  # land: with the routes the truck keeps a steady 30 a second along the road with its escorts close about it, and the
+  # gunner closing at 60 was boxed in by them against the warehouse and the garage at (3365, 50252) until the convoy
+  # got home (261 s); it closes at up to 50
   echo "s07:"; $SIM "$DIR" s07 900 -release 0 9999 -via "$V" -aimat "mlktrk,enemy1,enemy2,enemy3,enemy4,enemy5" 20 -aimfirst \
-    -aimspeed 60 -aimfire 15 -fire "89-900:4" | show
+    -aimspeed 50 -aimfire 15 -fire "89-900:4" | show
 fi
