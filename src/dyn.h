@@ -23,7 +23,10 @@
  *             +0x488), and the snap onto that plane once it is within reach. Not in: the roof corners used when
  *             the car is upside down, and the surface roughness bumps (the 8 x 8 table at 0x4a5ba8).
  *
- * NOT rebuilt: 0x472890 (collisions), 0x473440 (the coarse step for distant cars), damage, tyre smoke and sounds.
+ *   0x473440  the coarse step for a car far from the camera (0x474750; far.c chooses it), and 0x475b40, which sets
+ *             the car back on the ground when it is near again
+ *
+ * NOT rebuilt: damage, tyre smoke and sounds.
  * The ground callback is 0x477290, structure surfaces included (ground.c).
  */
 #ifndef I76_DYN_H
@@ -41,6 +44,7 @@
 #define DYN_DEAD_MASK  0x8020
 #define DYN_TOUCHING   0x10       /* a body point is in the terrain (0x472890) */
 #define DYN_ASSIST     0x10000    /* the player's car when option bit 0x5e14e4 & 1 is on */
+#define DYN_COARSE     0x20000    /* stepped by the coarse step 0x473440 (far.c); 0x475b40 clears it */
 
 /* gear selector (+0x104): 0x42d520 / 0x42d540 step it; 1 = reverse, 2 = neutral, 3 = drive, 4 and 5 hold lower gears */
 enum { DYN_MODE_0, DYN_MODE_REVERSE, DYN_MODE_NEUTRAL, DYN_MODE_DRIVE, DYN_MODE_HOLD3, DYN_MODE_HOLD2 };
@@ -124,6 +128,8 @@ typedef struct {
     int    fell;
     float  wear[8];
     int    heli;              /* the port: a class-9 vehicle (heli.c), which 0x474eb0 / 0x474fb0 answer at once */
+    int    far;               /* the port: 0x42b810 - far from the camera (far.c sets it): 0x474eb0 / 0x474fb0 answer at
+                               * once and the look ahead (0x473590) takes the coarse step 0x474750 */
 } dyn_car;
 
 /* a car at rest: mass in kg, engine peak power in W; wheel positions in the car's space, front pair first */
@@ -143,7 +149,12 @@ float dyn_friction(const dyn_car *c, const dyn_world *w);
 float dyn_grip_sum(const dyn_car *c);
 float dyn_max_throttle(dyn_car *c, const dyn_world *w, float dir);
 float dyn_max_steer(const dyn_car *c, const dyn_world *w);
-/* 0x473590: the core (0x473600) alone, one step of dt with the car's own controls, for the drivers' look ahead
- * (ai.c, 0x416a80): moves the car it is handed and does nothing else - call it on a copy */
+/* 0x473590: the core (0x473600) alone - or for a car far from the camera (c->far) the coarse step 0x474750 - one step
+ * of dt with the car's own controls, for the drivers' look ahead (ai.c, 0x416a80): moves the car it is handed and
+ * does nothing else - call it on a copy */
 void dyn_predict(dyn_car *c, const dyn_world *w, float dt);
+/* 0x473440: the coarse step of a whole frame for a car far from the camera (0x429c70; far.c) */
+void dyn_coarse(dyn_car *c, const dyn_world *w, float dt);
+/* 0x475b40: a car the coarse step moved, back on the ground before its first full step (frame_dt: 0x450e50) */
+void dyn_uncoarse(dyn_car *c, const dyn_world *w, float frame_dt);
 #endif

@@ -51,20 +51,25 @@ The original game plays its music as **audio tracks on the CD** (CD audio - they
 mission names the track it starts with; the music then plays on through the tracks after it up to track 14, and when
 that run ends the game starts again from track 2 (within a minute). The port does the same with a rip of those tracks:
 
-1. Rip the CD's audio tracks with any CD ripper (Windows Media Player, iTunes / Music, EAC, `cdparanoia`, ...) **as
-   WAV** files.
+1. Rip the CD's audio tracks with any CD ripper (Windows Media Player, iTunes / Music, EAC, `cdparanoia`, ...) as
+   **WAV, FLAC, MP3 or Ogg Vorbis** files.
 2. Make a folder called `music` inside `I76-game` (any case: `Music`, `MUSIC` work).
-3. Name each file after its **track number on the disc**: `Track02.wav`, `Track03.wav`, ... (`Track2.wav` and
-   `TRACK02.WAV` work too). Track 01 is the game's data, not music - there is no `Track01.wav`. Rippers that name
-   files `01 - Title.wav` or `Track 02.wav`: rename them to `TrackNN.wav` with the disc's track number.
+3. Name each file after its **track number on the disc**: `Track02.wav`, `Track03.flac`, `Track04.mp3`,
+   `Track05.ogg`, ... (`Track2.wav`, `TRACK02.FLAC` work too; formats can be mixed). Track 01 is the game's data, not
+   music - there is no `Track01`. Rippers that name files `01 - Title.flac` or `Track 02.mp3`: rename them to
+   `TrackNN.<ext>` with the disc's track number and the file's own extension.
 
-**WAV only.** FLAC, MP3 and Ogg files are not read (the port has no decoder for them and takes no third-party code
-for one); convert them to WAV first (for example `ffmpeg -i "02 song.flac" Track02.wav`). The WAVs can be 8, 16, 24
-or 32-bit PCM, mono or stereo, at any sample rate - a plain CD rip (16-bit stereo, 44,100 Hz) is what they normally are.
+The formats: **WAV** (PCM of 8, 16, 24 or 32 bits, or 32-bit float), **FLAC** (any bit depth), **MP3** and **Ogg
+Vorbis** (`.ogg`; not Opus) - mono or stereo, at any sample rate up to 384,000 Hz. A plain CD rip (16-bit stereo,
+44,100 Hz) is what they normally are; a lossless rip (WAV, FLAC) holds exactly the CD's samples. If one track is there in more
+than one format, the port takes the WAV, then the FLAC, the Ogg, the MP3. A file that does not decode is skipped as
+a missing track is. FLAC, MP3 and Ogg are decoded with miniaudio and stb_vorbis (THIRD_PARTY.md).
 
 Without a `music` folder the game simply plays without music. The music's volume is the original's default music
 level (3 of its scale, quieter than the effects); set the environment variable `I76_MUSIC_LEVEL` (0 - 20, 1 = off) for
-another. The game's console (and `i76sim`) prints a `music:` line saying which track a mission started, or why not.
+another (when the game's player settings, I76PLYR.DEF, hold a music level - the in-game menu's Audio page - that
+level is used instead). The game's console (and `i76sim`) prints a `music:` line saying which track a mission
+started, or why not.
 
 Which track each mission starts with (from the missions' files): T01 - T12 tracks 2 - 13, T13 3, T14 5, T15 2, T16 14,
 T17 4; training A01 7; scenarios S03 3, S04 4, S05 5, S07 7 (S01, S02 and S06 name the data track and have no music in
@@ -77,14 +82,19 @@ In this order, the first that holds `I76.ZFS` wins:
 1. the first command-line argument (`i76 /path/to/I76-game t01`)
 2. the `I76_DIR` environment variable
 3. `I76-game` in the current folder
-4. `I76-game` beside the program (`i76`, `i76.exe`)
+4. `I76-game` beside the program (`i76`, `i76game.exe` and `I76.exe` in the Windows zip)
 5. on macOS, `I76-game` beside `I76-Port.app`
 6. `I76-game` in your home folder (`~/I76-game`, `C:\Users\<you>\I76-game`)
 7. `I76-game` in your Documents folder
 
-So the simplest setups are: on Windows, unzip the release and put `I76-game` next to `i76.exe`; on macOS, put
+So the simplest setups are: on Windows, unzip the release and put `I76-game` next to `I76.exe`; on macOS, put
 `I76-game` in the same folder as `I76-Port.app`; on Linux with the `.deb` or `.rpm`, `~/I76-game`. When no folder
 is found the game shows a message saying so and quits.
+
+The launcher (`i76splash`, `I76.exe` on Windows, what `I76-Port.app` opens) looks in the same places, after the
+first argument, `I76_DIR` and the folder chosen last time; when it finds none it asks with a folder chooser and
+remembers the answer. It passes the folder to the game. Its start screen comes from the CD's `SP256` folder,
+`MUSIC.WAV`, `AVI` and `SPLASH.EXE` - keep them in the copy (without `SP256` it shows a plain screen instead).
 
 The command-line tools (`i76tool`, `i76sim`, `i76shot`, `i76view`) always take the folder as their first argument.
 

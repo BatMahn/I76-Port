@@ -40,4 +40,11 @@ int  handgun_away(const struct game *g);
 unsigned handgun_triggers(const struct game *g, int fire, int group5, int group6, int rounds5, int rounds6);
 /* 0x458710 -> 0x433b70 for a family-1 weapon of index k */
 void handgun_shot(struct game *g, int k);
+/* fixes: 0x455560 -> 0x4333f0 for hand gun k of the car, each frame before the weapons fire: the muzzle (W+4, the
+ * identity under the root) pitched toward the radar's hand pick (0x421d30(car, 8 / 0x10): radar.h hand[]) - the
+ * wanted angle the target's elevation less the gun's (asin of each), held to +-0.174533 (10 degrees), the angle now
+ * moved toward it by 4 x dt of the difference (at once under 0.005, or when 4 dt is over 0.95), and back to 0 with
+ * no pick. rest is the root in the car (handgun_make's m), m gets R_x(now) x rest (0x451880, 0x4527c0); aim[2] is
+ * the muzzle record's +0x40 / +0x44 */
+void handgun_aim(struct game *g, int car, int k, const float rest[12], float m[12], float aim[2], float dt);
 #endif

@@ -25,7 +25,8 @@
  *   control / controlAll / driveControl / controlDone (cases 71 - 74 -> 0x41aaa0, 0x41a900, 0x41ab50, 0x41abf0): a
  *     queue of control settings in the driver's record, taken one a frame.
  *   nearestBlg (case 24 -> 0x40b190): the nearest live structure.
- *   playMovie (case 51 -> 0x44e6e0): the movie's name is kept (sact_movie) for a front end to play.
+ *   playMovie (case 51 -> 0x44e6e0): the movie's name is kept (sact_movie) for a front end to play (tools/i76.c's
+ *     script_movie; i76sim goes on, which is what the original's game sees: its clock stands while a movie plays).
  */
 #ifndef I76_SACT_H
 #define I76_SACT_H

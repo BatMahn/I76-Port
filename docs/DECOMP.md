@@ -129,12 +129,23 @@ frequency, +0x1c volume, +0x20 pan, +0x24 / +0x28 / +0x2c start / per-frame / en
 | 0x429eb0 (tail) | driver killed (0x4000): event 2, 0x476440(ent, 1); else 0x42c580: events 2, 7 | `wreck.c` -> `vsnd_car_died` |
 | 0x4683c0 | event 15 has no case (0x468515); 5 / 6 (vvcoll, vbcoll) have no caller in the EXE | - |
 | 0x45c950 | the hit's effect: (effect, sound) pairs of the projectile type at +0x68 / +0x80 / +0x98 / +0xb0 (0x18 bytes: the effect's two words, then the sound's name at +8, copied by 0x458c50 from 0x4863d0's ORDF names 1 - 8); the sound by 0x468640 at the object 0x4540d0 returned, only when it returned one | `proj.c` -> `sfx_play_at` |
-| 0x4782b0 .. 0x478a90 | MCI cdaudio: open (0x803, SYSINFO 0x810), time format TMSF (0x80d, 10), TOC (0x478900: tracks 1 .. NUMBER_OF_TRACKS capped 50, start positions, then "last + 1"), mode (0x478590: STOP 2, PLAY 3, PAUSE 4, OPEN 1, other 5), play (0x478470: 0x806 FROM / FROM-TO), stop 0x808, pause 0x809, resume 0x855, close 0x804, volume 0x478a90 (auxSetVolume level x 3276, level 1 = 0) on the aux device of technology 1 (0x478200) | `music.c` (a folder of WAVs) |
+| 0x4782b0 .. 0x478a90 | MCI cdaudio: open (0x803, SYSINFO 0x810), time format TMSF (0x80d, 10), TOC (0x478900: tracks 1 .. NUMBER_OF_TRACKS capped 50, start positions, then "last + 1"), mode (0x478590: STOP 2, PLAY 3, PAUSE 4, OPEN 1, other 5), play (0x478470: 0x806 FROM / FROM-TO), stop 0x808, pause 0x809, resume 0x855, close 0x804, volume 0x478a90 (auxSetVolume level x 3276, level 1 = 0) on the aux device of technology 1 (0x478200) | `music.c` (a folder of rips: WAV, FLAC, MP3, Ogg Vorbis - the last three, and WAVs it does not read itself, decoded by miniaudio in `musicdec.c`; nothing of that is from the EXE) |
 | 0x4787f0 | play track t: FROM t TO max(t + 1, 15) | `music_play` |
 | 0x492fd0 -> 0x4686b0 | WRLD +0 is the mission's CD track (0x4dc7a0) | `music.c` reads `msn->wrld0` |
 | 0x4686c0 | from 0x401290 after loading (and the options, 0x44b8f0 / 0x44b9c0): reopen; play the track if on the disc and level > 1 (or forced); not playing -> track -1. On: 0x4dc7a8 = 1, 0x4dc7ac = (state 0x4a80f4 == 6) | `music.c` mission_start |
 | 0x468830 | from 0x466b70: on, timeGetTime past 0x4dc7b0 (+60 s, +5 s in state 6): mode 1 / 5 -> off; level > 1 and 0x478770 (the mode changed since last asked) and a track: state 6 -> the track, else track 2 | `music_frame` |
 | 0x468800 | off: stop until stopped (0x4786e0); from the options when the level goes to 1 or below and at 0x402961 | not needed |
+
+### The DirectSound set-up and what each sound hands it (audioqa)
+
+| Address | What it does | In the port |
+|---|---|---|
+| 0x477c10 | the sound system: 0x477d70 (DirectSoundCreate through the import thunk 0x4a35a6, SetCooperativeLevel (+0x18) level 3 - exclusive), the primary buffer (DSBUFFERDESC size 0x14, flags 0x11 = DSBCAPS_PRIMARYBUFFER \| DSBCAPS_CTRL3D; CreateSoundBuffer +0xc), GetCaps (+0x10, DSCAPS size 0x60: dwFreeHwMemBytes to 0x5e2a70 - 500,000 when 0 - and dwMaxContigFreeHwMemBytes to 0x5e2a6c), 0x477ff0(11,025), then QueryInterface (0x4a7bb0) for the 3D listener at device +8 | `snd.h` (the mix is the port's: ASSUMPTIONS.md "snd.c mix rate") |
+| 0x477ff0 | (system, rate): the primary buffer's format - WAVEFORMATEX PCM, 2 channels, rate, rate x 2 bytes a second, block 2, 8 bits - by SetFormat (+0x38); an error printed (0x4dddfc) and 0 returned on failure. Callers: 0x477c10 11,025; 0x44e6e0 (a cutscene starts) 22,050 (0x5622), and 11,025 (0x2b11) again on its failure paths, 0x44ed90 at its end, 0x44e400, 0x44f090, 0x44f170 | `tools/i76.c` plays cutscenes on a stream of their own |
+| 0x466ea0 | (obj, commit): flag 0x20 - SetFrequency (+0x44) ftol(+0x18), whole hertz; 0x40 - SetVolume (+0x3c) ftol(0x5e2cc0[ftol(+0x1c x 0.1 x level)]), whole hundredths of a dB (0x496690 truncates); no object and flags not 0 and not fixed (0x10) - SetPan (+0x40) ftol(+0x20); an object and a listener - 0x466fa0, then flag 0x200: the object let go (0x41f6f0 for type 1), state 0x10; commit set - the listener's CommitDeferredSettings (+0x44); flags 0x1e0 cleared | `sfx.c` apply (the volume truncated since audioqa) |
+| 0x466fa0 | the DS3DBUFFER at 0x5e2ef0 (size 0x40): position (the object's: 0x42e6d0's matrix row at +0x28 as doubles, or the listener's 0x5e2e84 for the player's car in a cockpit view - 0x42e620 and 0x4a847c), velocity (0x425be0), min distance 100 with flag 0x200 else 10, max 400, then SetAllParameters (+0x30, DS3D_DEFERRED) - only for a buffer with flag 0x100 and a 3D interface (+0x58) | `sfx.c` apply |
+| 0x467f70 | the defaults: DS3DLISTENER 0x5e2e80 (size 0x40, distance and rolloff factors 1, Doppler 0.8) and DS3DBUFFER 0x5e2ef0 (cone angles 360 / 360, cone orientation (0, 0, 1), outside volume 0, min 25, max 400, mode 0 - DS3DMODE_NORMAL) | `sfx.c` |
+| 0x467a60 | the listener (SetAllParameters +0x28, deferred): position 0x4a85e8 / f0 / f8 (doubles), velocity of the object 0x423fc0 returned (the player's car, kept at 0x4a8660), front = the third column of the camera matrix 0x4a84c8 (+8, +0x14, +0x20), top = the second (+4, +0x10, +0x1c) | `sfx.c` listener |
 
 ## Vehicles
 
@@ -851,9 +862,8 @@ up to 8) or joins its own, and the mover goes into 0x582124's table (at most 20:
 holder) does the same for an effect (class 0x34) on a holder, keyed by the holder's root. In 0x48db50 a type 5 or 6
 record whose entity has a table entry with a group is not filed: 0x48d400 writes its bucket to the member, and the
 member takes the record's detail and clip flag; the holder's own record, painted by 0x4356f0, puts the members'
-faces into its own tree. Shadows (types 3, 11) are never linked. Not rebuilt: the port's depth buffer still decides
-between records, so grouping two touching objects into one tree would only change how their faces are ordered against
-each other.
+faces into its own tree. Shadows (types 3, 11) are never linked. Rebuilt by the "fidrender" work (`bucket.c`;
+section "The picture without a depth buffer"), but for 0x48d450.
 
 ## Models' colours (0x47d2d0, 0x48cef0, 0x43aa90)
 
@@ -1073,9 +1083,9 @@ for the class-8 objects listed at 0x550640 (0x428cc0). The radar's +0x54 is writ
 0x481d00 - the player's keys -, 0x42ac90 and 0x466980 - network), 0x421760 / 0x421540 / 0x421640 (0x481d00),
 0x421840 and 0x4214c0 (clear; 0x40b670) - and, every frame, by 0x420170 for every car but the player's (aimtests:
 see "The aim tests by family"), which 0.13.0 had missed: so in a single-player game a driver's turret turns toward
-its order target and a class-8 object's toward the player's car. The port holds 0x420170 back (`ai_aim.c`,
-i76sim -radars): without it a driver's or a class-8 object's turret is turned back to rest every frame and its aim
-test (0x413b10 with the muzzle's matrix from 0x4551d0) sees it pointing along its hardpoint. 0x428e80 is the class-8 objects' own firing (0x413b10 against the player, with 1.0 / 1.0 as
+its order target and a class-8 object's toward the player's car. The port runs it since aiclear2 (`ai_aim.c`;
+i76sim -noradars leaves it out: then a driver's or a class-8 object's turret is turned back to rest every frame and
+its aim test - 0x413b10 with the muzzle's matrix from 0x4551d0 - sees it pointing along its hardpoint). 0x428e80 is the class-8 objects' own firing (0x413b10 against the player, with 1.0 / 1.0 as
 the skills, every frame for mode 1 or one frame in rand() % (2 x mode - 2) otherwise) - not rebuilt.
 
 ## The aim tests by family (aimtests; rebuilt in `src/ai_aim.c`)
@@ -1098,16 +1108,17 @@ aim-nein msl 1 (kind 3, heat), drradar msl 2 / cherub msl 3 (kind 8, radar), the
 | 0x414288 | l2 = \|car - target\|^2 (the entities' doubles) over 400: no; d = 0x4223e0(target) - gun position; -0.0001 < l2 < 0.0001: yes; yes when d / sqrt(l2) (the car-target distance, not \|d\|) . gun forward > 0.6 (0x4a5440) | `aia_flame` |
 | 0x41461d | (as in "The drivers' combat": the target's place is 0x4223e0's, the sphere centre - 0.13.0 used the origin) | `ai_combat.c` `aim_gun` |
 | 0x4143f4 | (as in "The drivers' combat"; the "in the air" test is on the shooter: ebx = arg 0 at 0x41444b) | `ai_combat.c` `aim_dropper` |
-| 0x420170 (car, radar record) | from 0x4202d0 - the class-34 entity's (the radar's) slot +0x10 in 0x4d3c20 (row 15: 0x22, 0x41ff50, 0x41fff0, 0, 0x4202d0, ...), which 0x425b00 (from 0x401290) calls each frame for every entity 0x425700 put on the list 0x54f884 (every entity given a class the table has) - when not multiplayer (0x461900), there is a player's car (0x423fc0) and the radar's car (+0x78) is not it. No player: nothing. j = 0x421e30(the player's car) (its jammer). Class 8: not destroyed (entity flag 0x200) and not j: +4 = +0x54 = 0x5ad1a0 (whose +0 the class-8 set-up 0x428910 made the player's car), flag 0x10; else +4 = +0x54 = 0x5ad170 (zeroed), flag 0x10 off. Any other class: j: the zeroed record, flag 0x10 off; else the driver's +0xa9b4 refreshed (0x41f890, "ai") and +4 = +0x54 = its address, flag 0x10 on. +0x5c - +0x74 get the same | `aia_radar_tick` (held back: i76sim -radars) |
+| 0x420170 (car, radar record) | from 0x4202d0 - the class-34 entity's (the radar's) slot +0x10 in 0x4d3c20 (row 15: 0x22, 0x41ff50, 0x41fff0, 0, 0x4202d0, ...), which 0x425b00 (from 0x401290) calls each frame for every entity 0x425700 put on the list 0x54f884 (every entity given a class the table has) - when not multiplayer (0x461900), there is a player's car (0x423fc0) and the radar's car (+0x78) is not it. No player: nothing. j = 0x421e30(the player's car) (its jammer). Class 8: not destroyed (entity flag 0x200) and not j: +4 = +0x54 = 0x5ad1a0 (whose +0 the class-8 set-up 0x428910 made the player's car), flag 0x10; else +4 = +0x54 = 0x5ad170 (zeroed), flag 0x10 off. Any other class: j: the zeroed record, flag 0x10 off; else the driver's +0xa9b4 refreshed (0x41f890, "ai") and +4 = +0x54 = its address, flag 0x10 on. +0x5c - +0x74 get the same | `aia_radar_tick` (every frame since aiclear2) |
 | 0x40cc10 | +0xa9b4 = the order's target, on every order (0x41f6f0 / 0x41f440 / 0x41f890 keep the reference) | (`ai_car.target`) |
 | 0x421ba0 | car +0x70 -> +0x434 (the radar entity, set by 0x41fff0) -> +0x70 -> +0x54 -> [+0], the object unless its word +8 is not 0 | `proj_radar_target` |
 
 Every car's .VDF but the Armadillo's (varmdilo) and the two trailers' has a class-34 part (277 of the 278 .VCFs on the
-disc), so every computer car has a radar. With 0x420170 in (-radars) the drivers' turrets track their targets
+disc), so every computer car on the disc but vdillo1 has a radar (aiclear2: how it is decided, below - "Which cars
+have a radar"). With 0x420170 in (since aiclear2) the drivers' turrets track their targets
 (turret.c turns a turret toward its car's radar target), radar missiles of computer cars home, and the class-8 turrets
 track the player. With it, of the scripts' runs (before T03 / T05 / T14 / T17 / S01 were re-tuned for the aim tests),
 T07, T08, T10, T11, T14 - T17, S01, S02 and S07 lost too - the player's car or the van shot up by turrets that now
-follow it - which is why it is held back. Seen in the port: a computer car's rear-mounted HE mortar (t08fy01) points
+follow it - which is why it was held back until aiclear2, which lands it (the runs not re-tuned). Seen in the port: a computer car's rear-mounted HE mortar (t08fy01) points
 backwards and 0.27 down, so its shells land 4 - 6 units behind it; the ezk mortar (t13cc03, level) lands about 13
 ahead - both within their own blast (25), so each shot hurts the car that fired it.
 
@@ -1213,7 +1224,7 @@ ahead, +0x14 x-z distance (0x42e4c0), +0x18 next fade time, +0x1c fade row, +0x2
 | 0x4202d0 | (the radar entity's class function; for a car other than the player's in single player 0x420170 instead) flags &= ~8; 0x45d4d0(car); 0x421e30(car) (a jammer); off (flag 1 clear, 4 set) or jammed: every contact freed, the target cleared, flag 8. Else the list is rebuilt from the objects of 0x4d3a90 but the car: an object with a contact gets its place (0x42e400 / 0x42e440 / 0x452a70: turned by the car's heading) and distance and fades (+3 rows a second up to 0x69); kept while its handle resolves (0x41f890), 0x42d340 and x-z distance^2 <= 600^2 (0x4d3a4c) - moved into the new list after every contact as near or nearer; the target's row 0xff. Not kept: if it was the target (the car alive), cleared; the record freed. A new object passing the same tests: 0x4212a0, row 0x69, inserted the same way. A vehicle of the list for which 0x421e30 holds jams the radar (all freed, cleared, flag 8). After the pass a target not seen is cleared | `radar_tick` (the jammer and the car-dead paths, +0x10 & 0x20, not rebuilt) |
 | clearing (inlined in 0x4202d0, 0x421540, 0x421640, 0x421760, 0x4218a0; 0x421840 is it alone) | the target's row 0x69; flags &= ~0x10, ~2; +0x54 = 0; +0x10 = the identity (0x4db298); +0x50 = 0 | `clear` |
 | 0x42d340 | 1 for a vehicle (0x42e570: class 1, 8, 9) whose +0x10 & 0x200 is clear and, for class 1, vehicle +0x454 bit 0 (the engine running) | `alive` |
-| 0x45d4d0 | +0x68 = 0x46b050(position, car, forward row); +0x6c = 0x46b050 backwards when the car's weapon set +0x2c0 & 2 (a rear gun), else 0; +0x70 / +0x74 the hand guns' (0x433c50) along their matrices - all through 0x421ca0(car, object, 1 / 2 / 8 / 0x10) | `radar_tick` (+0x68 only) |
+| 0x45d4d0 | +0x68 = 0x46b050(position, car, forward row); +0x6c = 0x46b050 backwards when the car's weapon set +0x2c0 & 2 (a rear gun), else 0; +0x70 / +0x74 the hand guns' along the car's right row and its negation (fixes: "The fixes work") - all through 0x421ca0(car, object, 1 / 2 / 8 / 0x10) | `radar_tick` (+0x68, +0x70, +0x74; not +0x6c) |
 | 0x46b050 (x, y, z, car, dx, dy, dz) | over the moving objects 0x57717c of class 1, not the car: d = 0x4240e0's centre - p; d . dir >= 0, |d|^2 x 0.9330127 (double 0x4a6508) < (d . dir)^2, |d|^2 < the best (from 422500 = 650^2): the nearest | `frontal` |
 | 0x481d00 | (single player) 0x482e50; ...; then radar_range_toggle 0x4213d0, radar_range_reset 0x421400, radar_camera_toggle 0x421430, target_nearest_enemy 0x4218a0(car, 0x409420(car)), next_target (0x482e80 -> 0x421840) 0x421540 0x482e40, prev_target the same with 0x421640, frontal_target 0x421760(car, 1), reset_target 0x421840 - the bytes 0x4deff1 .. 0x4deff8 of INPUT.MAP's table | `radar_keys`; `tools/i76.c`, `i76sim -keys` |
 | 0x482e50 / 0x482e80 / 0x482e40 | 0x4e9358 (initially 5.0) -= 0x450f30, to 0 at or below it / 1 when it is +-0 / = 5 | `radar_keys` |
@@ -1228,7 +1239,7 @@ ahead, +0x14 x-z distance (0x42e4c0), +0x18 next fade time, +0x1c fade row, +0x2
 | 0x421ba0 (car) | +0x434 -> +0x70 -> +0x54 -> its object, 0 when that object's word +8 is not 0 | `radar_target`; proj.c's target |
 | 0x421df0 (car, matrix) | +0x10 = the matrix, +0x50 = 1 (from 0x455560 for every turret every frame) | `radar_gun` (from turret.c) |
 | 0x421e30 (object) | a vehicle with vehicle +0x454 & 0x40000 (a jammer running: 0x42d460(+0x70, 1) finds the add-on; its record +0x10, +8 >= 1 and its start +0x14 + 8 > now, else the bit is cleared and 0x42d980) - in multiplayer any car but the player's | `special.c` special_jammed (the player's add-ons) |
-| 0x4208f0 | (the player's radar picture; nothing unless the view's kind 0x4a8480 is 0) flag 1 and not 4. A target held (0x10): with flag 2, 0x4d3aa4 and +0x50: 0x4210b0 (the radar camera) only. Else the frame = ftol(atan2(x, z) (0 .. 2 pi) x 4.77465), kept in 0 .. 29, every frame. No target: when the game time reaches +0 (the sweep record 0x41fff0), +8 = the frame, then steps of 0.2 s along 0x50a5e0; frame 30 with flag 2. Both: `range_<1 / 3>` at `range_pos` (0x4d3a50 by +0), the blips (vehicles only, and the target), each lit (row 0, CRADAR.WAV at the radar entity) when its bearing lies between +8's and the frame's angle (frame x 2 pi / +4) unless it is the target; `radled_1` at `led_pos` when one was listed (CGROWL.WAV once, latch 0x4d3aa0), else `radled_2` | `hud.c` (the sounds and frame 30 not rebuilt), the camera `radarcam.c` |
+| 0x4208f0 | (the player's radar picture; nothing unless the view's kind 0x4a8480 is 0) flag 1 and not 4. A target held (0x10): with flag 2, 0x4d3aa4 and +0x50: 0x4210b0 (the radar camera) only. Else the frame = ftol(atan2(x, z) (0 .. 2 pi) x 4.77465), kept in 0 .. 29, every frame. No target: when the game time reaches +0 (the sweep record 0x41fff0), +8 = the frame, then steps of 0.2 s along 0x50a5e0; frame 30 with flag 2. Both: `range_<1 / 3>` at `range_pos` (0x4d3a50 by +0), the blips (vehicles only, and the target), each lit (row 0, CRADAR.WAV at the radar entity) when its bearing lies between +8's and the frame's angle (frame x 2 pi / +4) unless it is the target; `radled_1` at `led_pos` when one was listed (CGROWL.WAV once, latch 0x4d3aa0), else `radled_2` | `hud.c` (frame 30 not rebuilt; the sounds: the "cockpit" section), the camera `radarcam.c` |
 | 0x4561f0 (redo) | the dashboard entity found (zbk_ by 0x4dc2b4: 1 when the screen mode 0x5e0780 < 6), car +0x430 = it; first time (0x4dc2b8) or redo: for each of the set's +0x50 groups lit = 0, the first with a weapon selected (+4) and lit. Then for each of the +0x50 rows: `housing<1 + ftol(rand() x 3.05185e-05 x 5)>` at `bracket_<k+1>`; a group with a weapon: +0x24 = k + 1 if W+0x4c is 4 or 1; diode 0x456c10; lit[k] = W+0x14 among +4 .. +0x14; the label 0x4569b0(T+0x54, T+0x50, W+0x4c == 4, lit) at `dymo_<k+1>`; the four counter wheels from W+0x18. +0x24 = rows - 1 when still -1 | `hud.c` build |
 | 0x4569b0 (family, index, turret, on) | family 2 .. 6, index <= 7: the 16-byte name at 0x4db498 (off) / 0x4db738 (on) / 0x4db9d8 (turret off) / 0x4dbc78 (turret on) + (7 family + index) x 16 + 0x4dc2b4 (skipping the leading "3" at hi-res), if its first letter is alphanumeric (0x496df0 / the ctype table, 0x107) | `dymo_base` |
 | 0x457a30 / 0x457df0 / 0x458030 (labels) | for the player's set only: each dropped group's row gets its "_off" label, each added group's row its "_on" one (lit set there for the new group only when it has a label) | `hud_tick` (the label follows the selection) |
@@ -1901,12 +1912,286 @@ buildings are looked at only off the road, or for a second after a hurt.
   ground) at about 23 m/s finds the two sides 1.55 apart 35 units on (16.23 left, 17.78 right at (3418, 38262) /
   (3421, 38258)) and enters 17 once - as the original's follow rows do.
 
+## The in-game menu and Control Configuration (the igmenu work)
+
+`igmenu.c` (the menu), `ttf.c` (its fonts), `ctlcfg.c` + `shell.c` (Control Configuration), `tools/i76.c` /
+`tools/i76sim.c` (the hooks).
+
+**Opening and closing (I76.EXE).** GAMEKEY.MAP's MAIN_MENU (0x20) -> 0x4809b0 case 0x480a14: with 0x4db008 & 0x10
+0x44b9c0, else 0x44b8f0. 0x44b8f0: 0x4d8544 = 0x4d8540 = 0x5e14d0 (the pending / kept screen mode), the main page's
+items 0x4d9548 x 5, the abort page's 0x4d9848 x 5 (with Reconfigure) when 0x4a80e0 (network) is 0, 0x5e14e4 & 2 (no
+salvage management) is clear and 0x58dc88 is 0 (0x401a26: the mission file is not t01 / t13 / t17), else 0x4d9978 x 4;
+0x44bc40(0x4d9678, 0x44b9c0); on success 0x5e1490 -> 0x5e14f0 (0x58 bytes: the kept copy events 8 / 9 use),
+0x4686c0(-1, 1), 0x4679a0 (sounds paused), state 0x10 (0x44f7d0 toggles: the same state again gives 1). While 0x10:
+0x450fa0 gives dt 0 (state & 0x3e), the main loop still draws the world (0x4023a6) and then 0x44ce70 instead of the
+flip (0x40240b); WM_LBUTTONDOWN / UP go to 0x44d7f0 (0x402fe3 / 0x40303c), keys to 0x480f60 as always. 0x44b9c0:
+0x44bb10 (all freed), the mode set again if 0x4d8544 differs (0x58dc68 with 640 x 480, the panels redrawn), 0x5e14d0 =
+0x4d8544, I76PLYR.DEF written ("wb", 0x58 bytes of 0x5e1490), flags & 0x1c -> 0x4e8a78 = 1, music level <= 1 ->
+0x468800, voice <= 1 -> 0x46fd20(0), 0x467100(channels), 0x4671d0(-1, -1, -1), 0x4d8544 = 0x4d8540 = 0; outcome
+still 5 -> 0x467a20 and 0x4686c0(-1, 0); state 1.
+
+**0x44bc40 (a menu's start).** The layout tables 0x4d8748 (modes below 6) and 0x4d8d88 (6 and up) - 100 {x, y, w, h}
+made {x0, y0, x0 + w, y0 + h} once (0x4d873c); per item row r the label's rectangle is entry 2r, the value's 2r + 1.
+When the mission number 0x606e20 differs from 0x4d8740: code = rand() % 0x3e0 + 200 x (5 x number + 0x1194), given
+to the pages' +0x24 in the order 0x4d9678, 0x4d97b0, 0x4d9a68, 0x4d9ce0, 0x4da148, 0x4da348, 0x4da4d0 (+1 each). A DC
+(CreateCompatibleDC), seven fonts 0x439ad0 (CreateFontIndirectA: height the record's +4, weight 100, OUT_TT_PRECIS,
+PROOF_QUALITY, face the record's or the descriptor's; descriptor [mode] picks the record): for modes 1 - 5 Lee 36,
+Arial Bold 14, Lee 18, Lee 18, Arial Bold 14, Lee 18, Arial Bold 16 (0x5e13bc, c4, c8, cc, d0, d4, c0); the check
+mark "x1.map" (0x492940 -> 0x4929c0 puts "6" - "3" for modes 6 and up, 0x4eb557 - in front: 6x1.vqm); 0x5e1548 = the
+layout; 0x44bf30(page). 0x484410 sets 0x606e24 = 1 / 2 / 3 for a 3-letter mission file m.. / t.. / s.. and 0x606e20
+its number (0x27 otherwise).
+
+**0x44bf30 (a page).** NULL -> the close function (0x5e147c = 0x44b9c0). Else the background "<6|3><+8 name>" made a
+bitmap (0x4391c0), the text picture 0x439b80 (a top-down 8-bit DIB, width rounded up to 4, the palette 0x4d6900),
+the page at ((0x58d860 - w) / 2, (0x58d864 - h) / 2), every item's handler with 6, 0x44ce70, 0x5e1480 = 0. Page
+header: +0 the page Cancel / Done / No go to, +8 the map name, +0x18 / +0x1c items, +0x20 the selected item (static:
+kept between openings), +0x24 the code.
+
+| Page | Map | Items (flags, label, handler, row, values) |
+|---|---|---|
+| 0x4d9678 main | mainmn1 | 0x200 Abort Mission 0x44c1a0 r1 ("$6.78"), Play Options 0x44c210 r3 ("$5.34"), Graphic Detail 0x44c230 r4 ("$8.98"), Audio Control 0x44c250 r5 ("$9.01"); 2 Exit 0x44df20 r16 |
+| 0x4d9a68 abort | abrtms1 | 0x200 Replay 0x44c270, Reconfigure 0x44c300, Abort Mission 0x44c360, Exit Game 0x44c330 (rows 1 3 5 7; without Reconfigure 1 3 5), 2 Cancel 0x44df20 r16 |
+| 0x4da4d0 exit | extgme1 | 0x200 Yes r26 (handler 0x44cdf0 from Exit Game, 0x44ce20 from Abort Mission), 0x10 "Are you gonna leave me, Sweetheart?" r2, 0x10 (none) r27, 0x200 No 0x44ce50 r28; parent 0 |
+| 0x4d9ce0 play | plyopt1 | 0x40 Arcade Phys. 0x44c390 r18, No Salv. Manag. 0x44c410 r19, Unlim. Ammo 0x44c4b0 r20, Unlim. Armor 0x44c520 r21, Unlim. Chas. Rein. 0x44c590 r22, Unlim. Wiper Fluid 0x44c600 r23 (2 values); 2 Done 0x44de80 r15, Cancel r16 |
+| 0x4da628 cheater | plyopt1 | 0x10 "You have chosen an option that would make you a cheater. Cheaters aren't allowed to advance." r46, 0x200 I'm a cheater 0x44db80 r11, I'm a swinger 0x44dbb0 r13; parent 0 |
+| 0x4da148 graphic | grxdet1 | 0x1808 Screen Resolution 0x44c670 r1 (8, 0x4d9d78), 0x7100 Monitor Brightness 0x44c7a0 r2 (11), 8 Visibility Range 0x44c830 r4 (Near Med. Far), Clouds 0x44c930 r5, Terrain Textures 0x44ca30 r7, Terrain Resolution 0x44caa0 r8 (Low Med. High), Terrain Detail 0x44cb20 r10, Object Detail 0x44c9c0 r11, Shadow Detail 0x44cb70 r12, Rear Mirror 0x44c8b0 r14 (Off Low High); 4 Reset 0x44df90 r17, 2 Done r15, Cancel r16, an empty 14th |
+| 0x4da348 audio | audcon1 | 0x1080 Music Level 0x44cbe0 r2, SFX Level 0x44cc70 r5, Voice Level 0x44cd00 r8 (11), Number Of Channels 0x44cd90 r11 (9); Done r15, Cancel r16 |
+
+Flags: & 0x3ff picks the font (1 F0; 2, 4 F1; 8, 0x10, 0x40, 0x200 F3 with 0x400 else F2; 0x20 F4; 0x80, 0x100 F5;
+else none selected); 0x40 a check box, 0x80 a row of marks, 0x100 a number, 0x800 the screen mode (event 2), 0x1000
+values from 1, 0x2000 the last wraps, 0x4000 "1.00" rather than "Off".
+
+**0x44ce70 / 0x44d090 (drawing).** The text picture filled with 255; GRAY_BRUSH selected, the bitmap; RealizePalette,
+SetTextColor(0x02101010), SetBkColor(0x02f0f0f0), SetBkMode(TRANSPARENT); with 0x606e24 the code "%05d-%03d" (code /
+1000, % 1000) at (0xe2, 0x3c) in F6 (modes below 6). Each item: its two rectangles from the layout; its font; the
+label rectangle, x0 + the check mark's width + 2 for 0x40; Rectangle when selected (+0x20 == index); the label by
+0x453b90 at x0 + 3, y0 + 3, lines 0x18 apart (modes 6 and up: + 1, 0xb) - TextOutA, a line that does not fit (the
+rectangle's width against GetTextExtentExPointA) broken at the last space before what fits. Values at the value
+rectangle: 0x60 with a value - the check mark (0x43d910 mode 1) at x0 + width + 5, y0 + 3 (0x40) or at x0, y0; 0x180 -
+"%d.00", or "Off" for 0 and (0x1000, value 1, no 0x4000), and without 0x100 `value` marks at the label's x0 + 5 +
+0x11 k, y0 + 0x1c; else the names table [value]. The text is TextOutA at (x0, y0), moved left to end at x1 when wider.
+Then 0x43d910(screen, background, x, y, 0) and (screen, text picture, x, y, 1).
+
+**0x44d7f0 (the mouse).** In the page's place (inclusive); for each item with a handler: inside the label or value
+rectangle (inclusive), or for 0x80 the boxes k < count - 1 at the label's x0 + 5 + 0x11 k .. + 0x11, y0 + 0x1c .. +
+0x11. Nothing: 0x5e1480 = 0. Down: +0x20 = the item, a box sets value = k + 1, redraw, 0x5e1480 = 1. Up with
+0x5e1480 and the same item: a box whose value - k is not 1 does nothing; flags & 0x206 -> event 4; 0x800 -> event 2
+then 7; a box -> 7; else the value steps (count 1: 0; past the end: back one for 0x180 without 0x2000, else 0 or 1 by
+0x1000) and 7; a handler answering non-zero redraws.
+
+**Handlers.** 4 pressed, 6 value = option, 7 option = value, 8 kept (Done: 0x44de80 runs it on every item but buttons,
+0x5e1484 = 1, then the parent - or 0x4da628 from Play Options with flags & 0x1c), 9 put back (Cancel / Exit: 0x44df20
+on 4, 5 or 9, 0x5e1484 = 0). The flags (0x44c390 ..): 6 bit -> value, 8 value -> bit (bit 1 also 0x475c70(on): the
+player's car's 0x10000; bit 2 the abort page's items again), 9 the flags from 0x5e1544. Detail byte n: 6 / 7 / 8 (kept
+0x5e1530 + n) / 9; 7 also applies Brightness (0x43c2d0); 8 applies Visibility (0x403360(0)), Rear Mirror (0x403360,
+0x471330), Clouds (0x407a10 on / 0x407b10 off when it differs from the kept byte), Terrain Textures (0x48e690),
+Terrain Resolution (0x48e300(byte)); Terrain Detail has no 8; Object Detail's 8 keeps byte +5 into kept +9 and calls
+0x424320, its 9 puts kept +5 into +9. Screen Resolution (0x44c670): 2 / 3 step up / down again while 0x4d65c8 + 28 x
+mode is 0; 6 from 0x4d8544, 8 into 0x4d8544 and the kept byte, 9 back. Sound byte n: 7 applies (0x4688f0 music;
+0x468910 effects with cammo.wav; 0x468970 voice with croger.wav), 8 kept, 9 back and 0x4671d0(-1, -1, -1); channels:
+8 writes byte and kept, no 7. Reset 0x44df90: the preset 0x44e260 over the 14 bytes, 0x4d8544 = the new +0, +0 =
+0x4d8540, the page again. Replay 0x44c270 (no network game): outcome 7 and close; Reconfigure 0x44c300: 8; Yes
+0x44cdf0: 10, 0x44ce20: 2; No 0x44ce50: the page's parent (none: the menu closes); I'm a cheater 0x44db80: 0x5e1544 =
+the flags, the main page; I'm a swinger 0x44dbb0: Play Options (its 6 selects item 2). After the mission (0x401290):
+7 replays without the shell (0x402ab0: 8 for t17; 0x402b80 the block's car), 10 quits (0xff), the rest call
+ShellMain (mode 2: 2 -> main menu, 8 -> 0xc01e).
+
+**Control Configuration (I76SHELL.DLL, OPTIONS state 7).**
+
+| Address | What it does | In the port |
+|---|---|---|
+| 0x100093a0 | open: the screen kept, DATABASE 16, the button list 0x1005e650 (CANCEL 0 490..630, CALIBRATE 1 9..147, RESTORE 2 168..308, DONE 3 330..470, y 450..469), the 40 lines (0x58 bytes from 0x1005d3e0: +0 kind, +8 name, +0x28 text, +0x48 x0 x1 y0 y1) reset to "-----", 0x10009cb0("input.map"), lines 1, 2, 4 .. 20 at x 0xbe (rect 0xb1 .. 0x138), 21 .. 39 at x 0x1e6 (0x1db .. 0x264), y from 0x2f by font 68's height + 5 (0x1006b434), text 0x1003e200 in font 68; the OEM keys of the table 0x1005e1a0 set (; , . / ` [ \ ] ') | `ctlcfg_reset`, `cc_open`, `ctlcfg_layout` |
+| 0x10009630 | its frame: left press - a button (x0 < x < x1, 0x10034c60): CANCEL closes, CALIBRATE runs "control.exe joy.cpl", RESTORE 0x1000a510, DONE 0x1000a6c0 and closes; else a line (x0 < x < x1, y0 < y < y1) -> 0x1005e6a0 and 0x1000c020(x, y); Esc (0x10038640 == 3) closes; right press on a line -> 0x1000b180 | `cc_frame` (CALIBRATE and 0x1000c020 not rebuilt) |
+| 0x10009cb0 | read: 0x1000acc0, fopen "r" (missing: CopyFileA(keyboard.map / joystick.map with 0x4000, file, TRUE)); lines cut at '#' / '\n', blank ones skipped; "%s {" -> the line by _stricmp of its name (none: skip to '}'); the next line " %1[+-] %s %s"; kind m 3 / j 2 / else 1; a device not flagged -> "The device you chosen is not configured properly..."; throttle / steer: text = channel, and for kind 2 (or the chosen line's kind 3) the pair's kinds 0 and texts "<device> " + Up / Down (down..), Left / Right (left..), Throttle (thro..), Rudder (rudd..); else text = channel; then to the line starting '}'. Errors: "read error", "unexpected EOF", 'read error - "%s".' | `ctlcfg_read`, `cc_load` |
+| 0x1000acc0 | the game's devices (0x10022790 / 0x10022900): k -> 0x8000 and its name into 0x1005e5e4, j 0x4000 / e8, m 0x2000 / ec | `ctlcfg_reset` (the port's devices) |
+| 0x1000b180 | 0x1000c160; a name starting '*' does nothing more; else the first line with that text (_stricmp) becomes "-----", kind 0; a throttle_* / steer_* line: the analog line's kind 0 and the pair's other half "-----" unless its kind is 1; the text set; DATABASE 16 and the texts again | `ctlcfg_bind`, `cc_draw` |
+| 0x1000c160 | "Press any key or button..." (0x1000f860: DATABASE 36 frame 0x11 at (0xb3, 0xc2), font 69 at (0xc7, 0xe6), shadows), then until something: a queued virtual key -> 0x1005e1a0 -> scan -> 0x10061c14 name, "Grey%s" / "*Grey%s" by 0x1006b45c - 0x55 (the extended scan 0x100621e8 of the key message), kind 1 (0 < scan < 0x100, else 0 returned); mouse (0x2000) left / right / middle just pressed -> LeftBtn / RightBtn / MiddleBtn, kind 3; joystick (0x4000) joyGetPosEx: POV 0 / 9000 / 18000 / 27000 -> HatUp / Right / Down / Left, buttons -> "Button%d" of the lowest, kind 2 (joyGetPos for fewer than 4 axes / buttons: Button1 - 4) | `ctlcfg_press_name`, `cc_frame` |
+| 0x1000a6c0 | write: fopen("input.map", "w"), "# Interstate '76 Input mapping file\n"; each of the 40 lines with +4 == 0 and a kind: the four glances also as track_yaw_minus / overview_x_minus, track_yaw_plus / overview_x_plus, track_pitch_minus / overview_z_minus, track_pitch_plus / overview_z_plus ("%s {\n", "   + %-10s %s\n" with the device's name, "}\n"); kind 2 / 3: th.. -> "throttle {", st.. -> "steer {" with "   - %-10s Down/Up" (text up.. / down..), "Left/Right" (left.. / righ..) or "\t- %-10s %s", and the next line passed over; other joystick / mouse lines as plain blocks; kind 1 adds "\t- Keyboard\tShift" and "\t- Keyboard\tControl" unless the key is Control or Shift; then input.def line by line | `ctlcfg_write` |
+| 0x1000a510 | RESTORE: 0x1000acc0, the texts and kinds reset, keyboard.map (joystick.map with 0x4000) read, drawn | `cc_frame` |
+| 0x1000c020, 0x1000af20, 0x1000f5e0, 0x1000b4d0, 0x1000bf70 | the left click's list: the devices' headings ("-- keyboard --" ...) and channel names (analog ones too when x < 0x136 and y < 0x87) in a list dialog at the screen's middle; the choice sets the line (the analog pairs as the read does) - more in "The fixes work" | read, not rebuilt |
+
+## The fixes work (isKeypress, T12's engine, the hand guns' picks, pads, the menu's sounds and end page)
+
+**isKeypress (0x480720) and the key frame.** 0x480720 sets 0x4df014 (asked); in a menu state (0x4db008 & 0x3e) it
+clears 0x4df010 and answers 0. Else the frame's key (0x4defc8, a word 0x480290 took from the device at its end) is
+translated by 0x4806a0 (the byte table 0x4e6fe8, filled by 0x47fe20 from GAMEKEY.MAP: names at 0x4e6da0, 8-byte rows
+name / code; defaults 0x1b -> 0x20 ...): code 0x20 (MAIN_MENU, Esc in GAMEKEY.DEF) sets 0x4df010, 0x2c (PAUSE_GAME)
+calls 0x44fc00; then 0x4812b0 and the key is taken (0x4defc8 = 0). It answers 0x4df010. Other writers: 0x480250 (the
+controls loaded, both 0), 0x402c90 at 0x403029 - WM_LBUTTONDOWN in any state but 0x20 / 0x10 sets 0x4df010 = 1 (a left
+click counts) - and 0x480870, the key handler (0x401290 at 0x401ff4: after 0x480290 and the messages, before the
+game's frame): with 0x4df014 set it only clears 0x4df014 (the key stays for the script, the answer stays set); also
+with 0x409b70 (0x505494, a driveControl) it does the same; else the key goes to 0x450720 (network chat) or 0x4809b0
+(the GAMEKEY dispatch: MAIN_MENU opens the menu), 0x481c10 / 0x481d00 run (the player's keys) and 0x4df010 = 0
+(0x480906). 0x480290 itself reads no control (0x4812b0 instead, 0x480371) while 0x4df014 is set. So the answer stays
+set while a script keeps asking every frame, a key with another code never sets it, Esc while a script asks goes to
+it instead of opening the menu, and the player's keys are dead the frame after any poll.
+Port: game.c (key_polled / key_waiting / key_pressed, the tick's start as 0x480870), tools/i76.c (Esc to the script
+when g->key_polled, the left click), i76sim -anykey (now the Esc key). The keys' freeze is rebuilt but held back
+(game_poll_freeze, i76sim -keyfreeze; ASSUMPTIONS.md).
+
+**T12's hide(user)** (behaviour 33: enter 0x40a600 = 0x42d560 engine off + 0x42d500(car, 0); leave 0x40a620 =
+0x42d5a0 + selector 3). Leave runs only when 0x40cc10 changes the car's base behaviour; 0x40cc10's callers are the
+script's actions (0x40d0d0) and the melee frame 0x408e20 (every car but the player's). The player's frame 0x481d00
+writes the selector only for reverse_direction (0x42d500(car, 1 when +0xe8 is -1, else 3)); 0x42b830 starts the engine
+only on +0xec (the start_engine key) - 0x476510 has no other caller but 0x42d5a0. So after T12's intro the engine is
+off and the selector 0 until the player's keys change them, as the port has it: nothing to fix.
+
+**The hand guns' picks.** 0x45d4d0 (from the radar's class function 0x4202d0, before its on / jammed test): with the
+car's weapon set (0x455030: set +0x2c0, the group bits W+0x4c) & 8: if 0x433c50(car, 1) is 0 (hand 1 not put away) or
+the car is dead (entity +0x10 & 0x20), +0x70 = 0x46b050(car position, car, the car's right row +0x18), else 0; & 0x10:
+the same for hand 2 along the negated right row -> +0x74 (0x421ca0(car, pick, 8 / 0x10)). Read by 0x421d30(car, 8 /
+0x10) (handle-checked, 0x41f890), which 0x455560 calls for every weapon row whose hardpoint is not of type 3 and of
+family 1 or 2 (or family 4 index 0), with its group bit W+0x4c - 1 front, 2 rear, 8 / 0x10 the hands - and hands the
+object to 0x4333f0(W+4, the muzzle entity, from the type's +0x9c in 0x457160). 0x458710's targets use 0x421d30 only for
+kinds 1, 2 and 6 (the hand guns are kind 18: 0x421ba0, the radar's target).
+0x4333f0(ent, target): ent+0x18 = its record's +0 .. +0x3f (the rest matrix). With a target: M = 0x42e6d0(ent); the
+target's point 0x45d710 (0x424130's; a structure's at the ground + 0.6); d = point - M position; target elevation
+asin(d.y / |d|), gun elevation asin(fwd.y / |fwd|) (0x497032 each), w = the first less the second, held to
++-0.174533 (0x4a5db4), record +0x40 = -w. Without one +0x40 = 0. rate = 0x450f30() x 4 (0x4a5dbc): rate < 0 or over 0.95
+(0x3f733333) or |+0x40 - +0x44| < 0.005 (0x4a5dc8): +0x44 = +0x40, else +0x44 += dt x 4 x the difference. Then
+ent+0x18 = 0x4527c0(0x451880(+0x44) (R_x), ent+0x18). The shot (0x458710 request +0x1c = W+4, 0x459e40 its world matrix)
+leaves along it. Port: radar.c (hand[]), handgun.c handgun_aim from combat.c's turret loop (the hand guns only; the
+front / rear guns' pitch, families 2 / 4, is the same function and is not rebuilt).
+
+**Pads at start-up.** SDL reports the devices present when the game starts as added events; tools/i76.c's
+shell_loop drops every event it does not use, so a pad connected before the start was never opened (and gamepad
+buttons reach the shell only from an opened pad). The port's own: `sticks_scan` opens what is connected before each
+shell visit and each mission.
+
+**The menu's sounds (0x4679a0 / 0x467a20).** 0x4679a0 (from 0x44b8f0, 0x44dc80, 0x41e950, 0x44f7f0 and 0x4688d0):
+unless multiplayer, every sound of the device's active list (+0x1c): descriptor flag 8 (the engines, flags 9: 0x476240)
+is left alone unless the state is 0x20 (a movie); the others are stopped (0x4676d0: DirectSound Stop, +0x60 less one,
++0x78 &= ~4); flag 1 (the radio's clips, 0x46fc00's descriptor flags 5) -> +0x78 |= 8; else type not 1 with +0x64 ->
+0x477f90 (stopped and freed) or 0x467c10(s, 0) (to the parked list; for anything but type 1 without its object) -
+0x468010 retries only parked sounds with a reason bit (0x20 / 0x40 / 0x80 / 0x100), so these stay silent. 0x467a20
+(0x44b9c0 with the mission going on, 0x41e950, 0x44f7f0, 0x4688d0 / 0x4688e0): every active sound with +0x78 & 4 clear
+is played again (0x467610(s, 1)), bit 8 cleared. 0x4686c0(-1, 1 / 0) around the menu only restarts the CD track when
+it is not on. Port: sfx.c sfx_menu, snd.c snd_hold, tools/i76.c.
+
+**The save-point page (0x4d97b0) and 0x44dc80.** 0x4d97b0 ("savpnt1.map", parent the main page, items at 0x5e1550 in
+the uninitialised data) is referred to only by 0x44bc40's code assignment (0x44bcf1 writes its +0x24): no handler or
+table opens it, and 0x5e1550 is never written - the retail EXE never shows it. 0x44dc80 is not that page but the
+end page: 0x401290 (0x402785) calls it after the mission when the outcome 0x4a80f4 is 0 (lost) or 0xb (won with a
+cheat option, 0x4025a6 from 0x4e8a78). The page 0x4da958 ("extgme1.map", +0 parent 0, +4 1) gets the items 0x4da6c0 (6:
+a text 0x10 row 46, an empty row 7, Replay 0x44c270 r8, Reconfigure 0x44c300 r9, Abort Mission 0x44c360 r10, Exit Game
+0x44c330 r11) - or 0x4da828 (5: text r46, empty r8, Replay r9, Abort r10, Exit r11) in a network game, with no
+salvage management (flags & 2) or in t01 / t13 / t17 (0x58dc88); the exit question's page 0x4da4d0 gets the end page
+as its parent. Outcome 0xb: the outcome 0 (0x401280), the text "Congratulations! You won! Not too bad for a cheater.
+Sorry, but you can't advance." (0x4daec0), the second item "Turn off Cheater Options" (0x4daea4, 0x200, 0x44dbe0),
+item 1 selected. Else: the text 0x41f290() (the failure line 0x5ad258 that failAllObj chose, 0x41f280, from the
+notepad file's lines 0x5ad200 / count 0x5ad1e4 - 0 for none), no second item, item 2 selected. 0x44bc40(page, close
+0x44dd80); opened: 0x4679a0, state 0x10, 1 - else 0 and the outcome 2. 0x44dbe0 (event 4): flags 0x5e14e4 &= ~0x1c,
+"I76PLYR.DEF" written ("wb", 0x58 bytes), 0x4e8a78 = 0, the text "Yeah! Now you're respectable. What next?" (0x4dae78),
+the second item emptied, item 2 selected, the page again. 0x44dd80: 0x44bb10, outcome 0 -> 2, state 1. 0x402841 loops
+while the outcome is 0: 0x480290, then (window active) 0x44fab0 and 0x44ed90 (state 0x20) or 0x466b70(1), and the
+messages. Port: igmenu.c (P_END, igmenu_open_end), tools/i76.c after the mission.
+
+**Control Configuration's channel list (I76SHELL.DLL; read, not rebuilt).** 0x10009630's left press on a line calls
+0x1000c020(x, y): 0x1000af20(analog = x < 0x136 && y < 0x87) fills the string list 0x1005e6ac (+4 count, +8 the
+strings): for each of the game's devices (0x10022790(1) the count, 0x10022900(k) the record, from the last), by the
+device's kind letter at +4 (_strnicmp 1: "k", "j", "m") a heading "-- keyboard --" / "-- Joystick --" / "-- Mouse --"
+(0x1005e6f0 / 700 / 710) whose index is kept (0x1006b454 / 0x1006b43c / 0x1006b444; 0x1000bff0 tells a heading by
+them), then the device's digital names (+0x70, +0x60 count; those starting '*' or empty left out) and, when analog,
+its analog names (+0x68, +0x5c count). Then four empty-ish entries ("", "\x01" .. "\x03"), the list's record
+0x1005e5a8: x = 0x140 - 172 / 2, y = 0xf0 - 235 / 2 (+8 / +0xc 172 x 235), +0x10 22, +0x14 48, +0x20 the count,
++0x24 the chosen callback 0x1000b4d0, +0x28 the row drawer 0x1000bf70 (rows from the first shown, 0x1006b438 apart, in
+font 0x10068c10 +0x408, a '*' name without its star), +0x2c the strings, +0x30 -1; 0x1000d2f0(0x1000bff0) (the
+not-selectable test) and 0x1000f5e0(list, 16, first) - a generic popup list that keeps the screen under it
+(0x1003d7c0 twice, shadow strips of 6), clips to 0x27f x 0x1df and is run by the shell's frame. 0x1000b4d0 (2719
+bytes) puts the chosen name on the line: the same "throttle" / "steer" pair rules as the reader 0x10009cb0 ("%s " +
+Left / Right / Left/Right, Up / Down / Down/Up, Throttle, Rudder), "-----" on the line that had it, the texts redrawn.
+
 ## Still to read
 
-The depth buckets' links (read, see "The models' face tree"), the in-game menu (0x44b8f0 / 0x44b9c0) and Control
-Configuration (0x100093a0), the drivers' clear-line test grown by 3 over every structure class (0x413570: read, not
-changed - it turns the fights), the computer cars' radar targets (0x420170: rebuilt, held back), the coarse step for
+Control Configuration's list widget (0x1000f5e0 and
+the frame that runs it; 0x1000c020's list read - "The fixes work"), the coarse step for
 far cars (0x473440 / 0x474750), the projectile watch (0x4163d0), the rest of 0x470030, and networking (anetdll).
+For the picture (fidrender): 0x48d450 (an effect on a holder) and the bucket drawers of types 2 and 8 (0x46bdc0,
+0x46ebb0, 0x46c9b0, 0x46c5e0), the span drawer of kind 0x80 (a mask without the roads option), where 0x46d090's
+light entity stands, and when in the frame the radar camera (0x4208f0 -> 0x4210b0) is drawn.
+
+## The picture without a depth buffer (the "fidrender" work) - `swr.c`, `bucket.c`, `scene.c`, `dash.c`, `fx.c`, `debris.c`
+
+**No depth test.** With the buckets painting (swr_painter) nothing is depth tested any more: every record is painted
+over what is there, far to near, as 0x48d820 does; a world object's faces in its face tree (0x4356f0), the 3D
+dashboard's in one tree of its own (0x435be0: 0x550a50 cleared once, the car's children walked with 0x434a40 /
+0x434e70, the tree painted by 0x43d730 after the world's buckets).
+
+**The links (0x469db0 -> 0x48d530, 0x48d400, 0x48d820).** 0x469db0 calls 0x469f80(mover, fixed) for every fixed
+object (list 0x577180) of every mover (0x57717c) with 0x577170 = 0 and 0x577184 = 1, and 0x48d530(fixed, mover) when
+0x577170 is then set and 0x577184 still is: 0x469f80 sets 0x577170 as soon as the two reaches (x and z, +0x50 ..
++0x64) overlap, before the spheres' test; 0x469cd0 (taking an object out of the lists) clears 0x577184. 0x469c10 puts
+an object in a list only when 0x46b480 gives it a collision kind (+0x14): the movers by 0x42e640, the rest fixed.
+0x48d530(a, b): its entities are a's and b's +0; 0x48d400(b's entity, 0) - linked already: that member's +0xc = 0,
+done; either the followed object (0x42e620) in a cockpit view (0x4a847c): done; the pool full (0x5f3198 at 0x5f3184 -
+0xb40 bytes from 0x48d710, twenty groups of 0x90): done; the group of a's entity (+0 compared), full at 8 members:
+done; else a new group (+0 the entity, +4 a, +8 = 1000000 as an integer, +0xc 1); the member +0x10 + 16 k = b's
+entity, +0x18 = 0 (its +0xc is not written: the pool's zero, 0x48d820 clears 0x2d0 dwords); a table entry (0x582120 +
+8 n: group, member) while 0x5821c0 is under 20; 0x41f440(b's entity, "merge") counts references down its tree.
+0x48d400(entity, v): the first entry whose member's +0 is the entity gets +0xc = v and is returned. 0x48db50, for a
+type 5 or 6 after the ranges' move: 0x48d400(+0x1c, the bucket); an entry whose group's +0 is not 0 takes the
+record's +0x30 / +0x34 into the member's +4 / +8 and the record is not filed. 0x424b90 (0x424fd7): an entry 0x43d180
+does not see clears its group's +0 and +8. 0x48d820 (type 6, the record's +0x3c 0): the group whose +0 is the
+record's entity takes +8 = this bucket's index and the record +0x3c = the group; the least of +8 and the members'
++0xc, when it is not +8, plus round(0x5f31a4) (a key), made the bucket index less 1 when above it (an index compared
+with a key) and not under 0x5f31a4, files the record again (0x48db50) and becomes +8; a record whose +0x3c is set is
+painted at once. 0x48d820(.., 1) at its end: 0x41f890 / 0x41f6f0 on each table entry's member ("merge"), the table and
+the pool cleared. Callers: 0x407550 (1), 0x471390 option 1 (0) and option 2 (1, before 0x407550's own), 0x4210b0 (0).
+
+**0x4356f0 with a group.** After the record's own entity: for each member not of class 0x34 its lights (0x43a7c0),
+its model at the record's level (0x550a08) as nodes never drawn (0x4351f0), its children not hidden with a model at
+that level through 0x434a40 / 0x434e70 with the clip flag 0x550a04 = 0; after the tree is painted, each member of
+class 0x34 through 0x48cef0(its class record's +0x14, camera); the record's +0x20 (the group) is cleared.
+
+**0x48cef0 (type 7, the effects).** 0x47dc70(entity, 0) must give 1 and a model of 3 vertices or more; the model
+through 0x58c4a0 (0x407480's camera-facing rows) with the entity's position (0x4527c0 with camera +0x40); each face
+in order (+0x14, +0x30): corners with shade 0.9 (0x3f666666), kind 0x4d6078[flag0 x 8 + flag1] (no 0 -> 4), flag2:
+(kind & ~0x60) | 0xa0, & the entity's +0x14 low byte, a textured kind losing 0x14 when 0x47c320 finds no texture;
+0x43d730 at once. The retail effect models are flags 4/5 (kind 0x54) or 5/5 (0x55), no flag2.
+
+**0x48cd80 (type 10, a headlight mask).** The model's vertices through the record's matrix; each face in order: its
+plane through 0x452890 and skipped when x is above 0 (turned away); kind 0x80 with the face's colour, or - with
+option 0x5e14d3 on, a texture name and 0x47c320 finding it - kind 0xc4 with the texture; every corner's shade 0.85
+(0x3f59999a). Kind 0xc4 is 0x4424e0: out = 0x5af150[texel << 8 | the pixel] - 0x43b690's sixteen brightening rows,
+and past them the TBL at 0x5b0150 (`shadow_bright`).
+
+**0x43b690's rows (0x43b84f .. 0x43b937).** step = min(0.35, 0.95 - v) / 16 (the float at esp+0x38); v_0 = the
+colour's value; for k = 0 .. 15: 0x43baf0(h, s, v_k) into the colour's own r, g, b; the nearest entry (squared
+distance over 0x5ae550, best from 1e6, index in ebx) into 0x5af150 + 256 k + colour; v_k+1 = step + v_k stored as a
+float. Then 0x43ba09 .. 0x43bad7: for colours 0xe0 .. 0xef, the entry nearest the colour itself into all sixteen rows.
+
+**Junction plates (0x494170, 0x494316).** An OBJ of class 0x50, 0x52 or 0x53 is not put in the world list
+(0x423d30): its first child (+0x64) takes the matrix child x object (0x4527c0), goes on the ground list (0x48e120: for
+a class other than 0x51 and 5, +0x84 = the middle of 0x42eb90's box, +0x90 = 0x42e9f0) without a parent (+0x68 = 0),
+the object's +0x64 is cleared and the object freed (0x41f4b0). 0x491650 draws it as road polygons. The 30 retail SDFs
+of those classes (ija2371, ixa23_1, ita23_1, iyisect4 ... - the junctions) have one part each, under "world". The port
+drew them as world objects (type 6, key z - r with r about 11 - 17), painted after a car standing on them.
+
+**The other views.** 0x471390 (the mirror) and 0x4210b0 (the radar camera) file the objects through 0x424550: no
+shadows (types 3, 11), no headlight masks (0x4919e0), no 0x48d450; neither calls 0x42edc0 (the ground scatter).
+0x4210b0: 0x4392f0 / 0x439420 fill the picture (the greys) first, then 0x424550, 0x46c5e0, 0x46e950 and
+0x48d820(.., 0) ranged -10 .. 500 - no terrain, roads or sky. 0x407480 (option 2 only): the camera-facing rows
+0x58c4a0 from the camera's forward (x, z negated, made unit length; (0, -1) under 1e-5).
+
+**The radar's frame 30 (0x4208f0).** 0x42092d: flag 1 clear or flag 4 set - 0x47c200(.., 0, 30, 1) and nothing else
+(0x42108a). 0x420d69, the free-running path: flag 2 set - frame 30 (0x420d7a) in place of the sweep's +0xc, which
+steps all the same. 0x4214c0 (from 0x40b670, the drivers' code) toggles flag 4 and, turning it on, clears 1, 2 and
+0x10 and the target; 0x421480 clears 2.
+
+**A gun off a wreck (0x42c580 case 1, 0x42cb87).** s = rand() % 6; from slot 10 + s on (mod 6) the first component
+(vehicle +0x3a8 + 4 slot) that is there and not hidden (flag bit 0), else nothing; 0x42e850 its place in the car,
+made unit length (0x4529a0) x 15 (0x4a5a44), turned into the world by the car's matrix (0x452740, mode 1); a "v-chnk"
+entity (0x41f320, 0x4d57cc) with the component's world matrix (0x42e6d0), flags 0, no model; the component's
+children of class 0x3f (the GGEO parts) moved under it (0x41fad0, 0x41fa20); 0x45b760(it, &velocity, 0, 0); the
+component's flag bit 0 set.
+
+**Night lights.** 0x4540d0 gives each effect it makes a point light of 20 (0x4542c1), 0x454940 a muzzle flash one of
+25 the first time its record runs (0x454a25; 0x454a60 takes it away), 0x46d090 a flame stream one of its point count
+(+0x14, under 19) + 1 at an entity of its own (0x41f320).
+
+**The fixed guns' levels (0x493c90).** Entities are made from the first group only (level 0, state 0); group L names
+level L (0x47d700(entity, name, state, L)); at level 2, a parent of class 0x32 (W+8, 0x486ac0) gives level 3 the
+same name (0x493e2b).
 
 ## Chunk handler tables
 
@@ -2148,7 +2433,7 @@ the script's tables.
 | 0x40e070 (case 59) -> 0x4537a0 | camF12 (from, at, distance, height in hundredths): d = the unit vector from the first object's place 2 below to the second's; the camera at the first + (0, height, 0) - distance x d, looking along d (0x4522e0); d.y over 0.03: tilted by min((d.y - 0.03) x 5, 0.5236) about the first object (0x451e40, 0x4527c0); kept 0.5 above the ground | `sact_camera` (not the tilt) |
 | 0x40e39b, 0x40e3e7, 0x40e44f, 0x40e48b (cases 71 - 74) | control (0x41aaa0), controlAll (0x41a900), driveControl (0x41ab50), controlDone (0x41abf0): a ring of 100 entries of 24 bytes at driver +0x9d68 (read index +0xa6c8, write +0xa6cc, "all taken" +0xa6d0): throttle / 100 and steer / 100 (-100 .. 100, else 0 and the messages 0x4d25a4 / 0x4d2580), handbrake 0 / 1 (else 0), direction -1 / 1 (else 1), two values 0 .. 10 (else left); control takes handbrake and direction from the last entry (or the car) and 0 for the other two; queuing clears +0xa6d0. driveControl on a car not flagged 0x20: 0x41a820 pops into +0xe4, +0xe0, +0xf0, +0xe8 (+0xa6d0 = 1 when that empties the ring) and 0x409bc0 marks the player's car driven (0x505494, read by 0x480870 / 0x455d90 ...); nothing left: those 0, direction 1, mode (+0x104) 3 | `sact.c`, `sact_driven` (keys and the computer cars' steps in `game.c`) |
 | 0x40d62d (case 24) -> 0x40b190 | nearestBlg (entity, variable): the structures (0x42e5a0) of the lists 0x46b1e0 / 0x46b230 - nearest live one in x and z, else the last flagged 0x200 one (none: 0x4a8bac); its index in the script's entity table, or a new entry named by 0x4a898c and the count | `sact.c`, `stab.c` |
-| 0x40de0c (case 51) -> 0x44e6e0 | playMovie: the sound table's entry, when set, to 0x44e6e0(game + 0xb4, name) | the name kept (`sact_movie`); not played |
+| 0x40de0c (case 51) -> 0x44e6e0 | playMovie: the sound table's entry, when set, to 0x44e6e0(game + 0xb4, name) | the name kept (`sact_movie`); played by `tools/i76.c` ("window": the game waits) |
 
 ## Missions pass 4 (the "missions4" work): T09 - T13
 
@@ -2199,7 +2484,7 @@ disassembly is `re/asm/shell.txt`. Addresses 0x1xxxxxxx are the DLL's, 0x4xxxxx 
 |---|---|---|
 | 0x401000 | the EXE's shell call: LoadLibrary'd `I76SHELL.DLL` (0x401397), GetProcAddress ShellMain / ShellWindowProc; a table of 20 EXE functions (+0x14 copies a car file, +0x28 a poll, +0x44 a check, ...); ShellMain(module, 0, hwnd?, 1, hwnd, 0x5e0a10 or 0, &0x4a80dc, 0x58d844, the table, the hand-off block, the last outcome 0x4a80f4, 0x58d820, 0x4d65c8); 0x4a80f4 = 6 while it runs; returns ShellMain's byte (0xff: quit) | `tools/i76.c` (the loop) |
 | 0x4017af, 0x402b54 | 0x401290 calls the shell before the first mission (0x4a80f4 = 5) and after each one; the block's +0x5d (the mission file) is copied to 0x4ed830 and opened (0x484410), +0x0e / +0x2e to 0x4ed870 / 0x4ed810. After a mission: outcome 7 replays it without the shell, 10 quits, the rest call the shell | `tools/i76.c` |
-| 0x5054b4 -> 0x40ef00 -> 0x401280 | the outcome 0x4a80f4: `successAll` 1, `failAll` / `failAllObj` 0 (0x40d47c / 0x40d4c8); 2, 7, 8, 9, 10 from 0x44c170 .. 0x44ce20 and 0x4809b0 (the in-game menu, not read) | `shell_mission_ended` gets 1 / 0, Esc gives 2 |
+| 0x5054b4 -> 0x40ef00 -> 0x401280 | the outcome 0x4a80f4: `successAll` 1, `failAll` / `failAllObj` 0 (0x40d47c / 0x40d4c8); 2, 7, 8, 9, 10 from 0x44c170 .. 0x44ce20 and 0x4809b0 (the in-game menu: "The in-game menu and Control Configuration") | `shell_mission_ended` gets 1 / 0, 2 / 8 from the menu (igmenu.h); 7 and 10 are tools/i76.c's |
 | 0x100264c0 | ShellMain: keeps its arguments (0x1008ea00 = &T.R.I.P. mission number, 0x1009bf58 the EXE table, 0x1008e9f0 the block, 0x1008e9e4 = &outcome, 0x10109898 = 0x58d820: +0x18 mission number, +0x20 mode, +0x29 the car file); opens DATABASE.MW2; screen 640 x 480; cursors pencil.cur / nopencil.cur; fonts = DATABASE 68, 66, 69, 70, 71 (0x1003c040); the first screen: outcome 5 or mission "a01.msn" -> 0xc00e (main menu); mode 2: outcome 2 -> 0xc00e, 1 -> 0xc01e (0xc008 after mission 17; mission 4 checks "trip4.spc"), 8 -> 0xc01e, others none; modes 3 / 4 / 5 -> 0xc025 / 0xc024 / 0xc025. Loop: the EXE's poll, messages, 0x1001f380 (mouse), the screen's handler with 0xc004. WM_QUIT 0xc001: in mode 2 (or 0x1008e9f4) the mission number + 1 if the outcome was 1, the file = "t%2.2d.msn" of it (0x10026d0c); a mode 0 / 1 becomes 2; returns 3; any other WM_QUIT returns 0xff | `shell.c` launch, `shell_mission_ended` |
 | 0x10025bf0 | ShellWindowProc: keys 0x100 - 0x108 to a queue (0x10021fd0); states 0 - 11 (0x10026420) for screen changes; messages 0xc008 - 0xc026 (0x10026498 / 0x10026450) start screens: 0xc00e 0x100236d0 main menu, 0xc010 the launch (posts WM_QUIT 0xc001 when 0x1008e9fc > 1, else the EXE's check +0x44 first), 0xc01c -> 0xc010, 0xc01e 0x10020d30 (between T.R.I.P. missions), 0xc017 0x10034eb0, 0xc015 0x10033c60 (salvage), 0xc020 0x10040ed0 (mission list), 0xc021 / 0xc024 / 0xc026 0x10013040 (melee set-ups), 0xc022 0x100017b0 (NEW TRIP); 0xc002 -> 0x1002a6d0, quit | `shell.c` (the screens it has) |
 | 0x1001a510, 0x1001a7d0 | DATABASE.MW2: u32 count, count u32 offsets; entry n (from 1) runs to the next offset (the last to the end of the file); 0x1001a7d0 reads it as stored | `shell_db_entry` |
@@ -2337,7 +2622,7 @@ gives up the frame (0x10026f00).
 - **isKeypress (0x480720):** sets 0x4df014; with 0x4db008 & 0x3e it clears 0x4df010 and answers 0; else a key waiting
   in 0x4defc8 is translated by 0x4806a0 (the byte table 0x4e6fe8) - 0x20 sets 0x4df010, 0x2c calls 0x44fc00 - then
   0x4812b0 and the key is taken; the answer is 0x4df010, which stays set (0x480250, 0x480870 and 0x402c90 also write
-  it). Not rebuilt: the port's isKeypress is any key, for one tick.
+  it). Rebuilt (fixes): see "The fixes work".
 - **Gun height against the car boxes:** 0x4766b0 (a shot against a car) is 0x476df0 with 0x47a810's box and no
   padding; 0x47a810 takes, from 0x494720's record of COLP (4 x 4 x 4, each group reversed), lo = (x[0], y[1], z[0]),
   hi = (x[3], y[3], z[3]) - dyn.c's box. 0x459e40's spread pitches only when b - spread > 0, which never happens (b is
@@ -2449,7 +2734,7 @@ savegame.dir entry's file name is at +0x24 ("save%3.3d"; +0x28 is where its digi
 - **0x413570 (the drivers' clear line)**: after the ground (0x45cfd0), the collision lists 0x46b1e0 / 0x46b230 - the
   shots' lists - skipping 0x42e570's classes (1, 8, 9) and the target: the object's sphere (0x471b30, radius + 3 at
   0x41370a) against the segment (0x46a1d0), then 0x476610 with growth 3.0 (`push 0x40400000`, 0x413768) and faces 0
-  (0x413762); any hit refuses. Not rebuilt: `combat_blocked` keeps classes 2, 7, 10 without the growth (KNOWN_ISSUES).
+  (0x413762); any hit refuses. Rebuilt in aiclear2 (`ai_combat.c` `line_clear`, below).
 
 ## The car's equipment: passive specials, add-on and weapon damage (the "specials2" work) - `special.c`, `wreck.c`, `combat.c`, `hud.c`
 
@@ -2678,3 +2963,295 @@ A helicopter never runs the car step 0x472360.
 The drivers' other class-9 cases were already in ai.c / ai_combat.c (0x409c90 cruise 10, 0x418a50, 0x419450 /
 0x4195a0 720, 0x41a580, 0x41c250); 0x41c5c0 (class 9: 0) is a row of table 10 (0x4b555c), which nothing reaches.
 0x455560's x 6 turret rate for class 9 is turret.c's.
+
+## The terrain lookup, read again (the "tune4" work)
+
+Read while re-tuning the scenario runs, because S01's ground steps by up to 5 units along z 49280 and x 640 (zone
+edges); nothing rebuilt or changed.
+
+| Address | What it does | Port |
+|---|---|---|
+| 0x491f00 | height at (x, z): x and z times 1 / 5 (0x5e30c4), floored (the control word's rounding set to down), plus 0xc00; zone = index >> 7, cell = index & 0x7f; the zone's pointer from the table at 0x5e3178 (128 x 128 pointers, row stride 0x200); the four corners' low 12 bits, bilinear, x 0.1 | `msn_height`: the same, without the 0xc00 offset (the port's zone map is the file's own 80 x 80) |
+| 0x48e860 | fills 0x5e3178 with the empty zone (0x5824c0), then copies the 80 x 80 ZMAP's zones (0x494d10: the zone's 0x8000 bytes) in from row and column 24 (0x5e61d8 = 0x5e3178 + 24 x 0x200 + 24 x 4) | `msn_cell`'s zmap lookup |
+| 0x494c10 | ZMAP: the zone count (a signed byte), then 0x1900 bytes of map; a zone number at or above the count is refused | `msn_load` |
+
+So the steps at the zone edges are in the .TER data (each zone's heights are smooth inside it); the roads cross them
+smoothly. Whether the original smooths them anywhere else was not found.
+
+## T12's way out and T14's cop3 (the "tune3" work; script and data, no code rebuilt)
+
+- **T12 (t12.msn script)**: machine 0 (user): isKeypress ends the intro's hide(user) loop, reveal(1), v47 = 1;
+  within 50 of "pneumati": success(1); v43 (the copter dead, machine 8) and 13 s: success(2), reveal 3 / 4; airborne
+  (isAirborne) within 15 of "gotair" (3705, 47240, its first point) with v53 (Disco dead): successAll + success(4),
+  without v53: failAllObj. Machine 11 (speedy): goto its intro path at 30 until isArrived - or, on isKeypress,
+  teleport(speedy, path, 35, 345) and on; then its legs at 35, 15, 40, 30; within 50 of the player or attacked at any
+  leg sets v48 (failure, and the copter's machine 30 sends it up: setHeliHeight 45, 30 s, failAllObj); at the end it
+  sits until v46. Machine 21: speedy within 50 of "nostro" with the player not within 300 sets v51 and v46 (gate1
+  opens for 6 s, machine 1); the player within 50 of "nostro" first (v51 unset) fails all; then the player within 30
+  of "nostro" sets v50: machine 1 opens the gate and sets v55, which ends machine 30 (the copter stays on its pad) and
+  machine 29 (truckexit's death no longer fails). Machine 23: within 15 of gotair before v43 destroys the player;
+  machine 33: within 10 (square) of "cheater" (3675, 47125, by the truck exit) destroys the player and fails all.
+- **bcaik8.sdf** (class 12): 11 parts - three garages ca1_08c1 (kind 0x3000, 800 hit points), ca1_08l1 / ca1_08r1
+  (boxes), the central door ca1_d08c (child of ca1_08c1, 400 hit points, kind from its object), the deck ca1_zrd8
+  (class 13, kind 0x3000, half 3.81 x 1.35 x 7.85, 0 hit points), lights and signs. Placed at (3740, 47210) turned
+  half round, the deck is a ramp at x 3703 - 3709 from z 47187 (30.4) to 47201 (32.5) behind the door at z ~47182;
+  the north wall (bcaikwl1: half 15 x 1.2 x 0.5, top 32.4) is at z 47225, and the terrain north of it is a pit (1.0)
+  round gotair. With the door shot away the ramp carries a car at 30 - 40 units a second over the wall.
+- **T14 machine 5** (cop3 = t14cp04; machine 4 is cop2 the same): timeGreater 90 (or the player within 450, or
+  attacked) then attack(8, 1, 1) - cop3 goes for Taurus, cop2 (attack(7, 0, 1)) for the player. The SWAT vans
+  (machines 2, 3) attack Taurus and turn on whoever attacks them for 20 s.
+
+## Movies in the game, the window's focus (the "window" work) - `tools/i76.c`, `tools/i76win.c`
+
+Smacker is SMACKW32.DLL, imported by ordinal (0x608678 2, 0x60867c 32, 0x608684 6, 0x608688 7, 0x60868c 14,
+0x608698 23, 0x6086a4 19, 0x6086a8 17, 0x6086ac 21, 0x6086b0 18; the names were not looked up, their use is read from
+the calls). 0x4dafa8 is the open movie, 0x4dafac its buffer, 0x4db008 the game state (0x44f7d0(s): s, or 1 when it
+already is s), 0x4a80e8 "the window is active".
+
+| Address | What it does | Port |
+|---|---|---|
+| 0x44e6e0(world, name) | start a movie, only when none is open: 0x468a50 (when 0x4dc8ac is set - 0x4689d0 sets it after 0x478af0 / 0x469b40 - a jump through 0x5e2a28 of a function table at 0x5e29f8 ..; what it pauses is not traced), flushes the key (0x100 - 0x108) and mouse (0x200 - 0x209) messages, 0x477ff0(sound system, 0x5622); the name is put after a folder from 0x4dafb8 / 0x4dafc0 (0x484bc0 chooses) and opened (ordinal 14, flags 0xfa000 \| 0x60 \| 0x2000 / 0x4000 by 0x44f2b0's look at the file); if it fails, the other folder; still nothing: back to state 1, the display mode restored, 0 returned (the game goes on). Opened: display mode 5 (640 x 480: 0x58dc68(0x58d860, 640, 480, 0)), or 9 when the movie is 320 wide; the buffer (ordinal 2); state 0x20 (0x44eb6a), 0x4688d0 (every playing sound paused: 0x4679a0 -> 0x4676d0 / 0x467c10), the first frame's place (ordinal 23), 1 returned | `play_movie` (the picture stretched to 640 x 480 as both modes fill the screen) |
+| 0x401290 0x401f22 .. 0x401f6e | each pass of the main loop: 0x450fa0 (the frame time), 0x480290 (the controls); when the window is not active, or the state has any of 0x3e (2 menu, 4 map, 8 notepad, 0x10, 0x20 movie) and the game is not networked (0x461900): no game frame - the messages are pumped and, active, 0x44fab0 and in state 0x20 the movie's frame 0x44ed90, else 0x466b70(1) (the sounds) | `script_movie`: the game is not stepped while the movie plays; the focus pause |
+| 0x450fa0 | in a state with 0x3e (not networked) the frame time is 0 (0x4db138 = 0, 1/dt = 0x7149f2ca) and the last tick count is updated - the game's clock stands through a movie, a menu, the map or the notepad, with no jump after | the port's `last` and `acc` reset after the movie |
+| 0x44ed90 | the movie's frame: 0 when none; ordinal 32 non-zero (not time yet) -> 1; else the frame decoded (ordinal 23 into the buffer, 19), a new palette set from the movie's (+0x68, +0x6c) through 0x43c170; not the last frame (+0xc frames - +0x374 the frame number != 1): ordinal 21 (on to the next), 1. The last: closed (6, 18), state 1, the display mode back, 0x477ff0(0x2b11) twice, 0x4688e0 (the sounds go on), 0x468a40 (0x468a50's partner, through 0x5e29f8), the key and mouse messages thrown away, 0 | `play_movie`; `script_movie` lets every control go |
+| 0x44f170 | the movie stopped (0x402c90 in state 0x20: WM_KEYDOWN of Esc, code 0x1b through 0x4e8e90 at 0x402d42; WM_LBUTTONDOWN at 0x402fe3): the same end as 0x44ed90's last frame. Pause (0x1ff) in state 0x20 -> 0x44fc00 (pause, which holds the movie: 0x44f570 / 0x44f5a0 = ordinal 17 off / on). No other key reaches the game in state 0x20 (0x402d5e returns before 0x480f60) | `play_movie`: Esc, left button, Pause |
+| 0x40d0d0 case 51 -> 0x44e6e0 | the script's playMovie (sact.c) | `script_movie` from the tick loop |
+| 0x401cf2 | after loading: 0x44e6e0(0x58dc90), the WRLD's first name (0x492fd0 copies WRLD +4 there, +17 to 0x58dca0), played to its end in a loop of 0x44ed90 before the first frame | `play_movie` before the mission (as before) |
+| 0x40258e .. 0x4026bb | after the mission, outcome 0x4a80f4 == 1 (won): if 0x4e8a78 (a cheat option: I76PLYR.DEF / the in-game options' flags & 0x1c, 0x44d660 / 0x44b9c0) the outcome becomes 0xb; still 1: (not "t04": 0x58dc84 = mission is "t12", 0x488e60, the car saved as addon\vehscn.vsf - not rebuilt), 0x43b570(0.01, 0x20, 0, 0, 0) (not read), and 0x44e6e0(0x58dca0) - the WRLD's second name - played to its end. Other outcomes: no movie | the end movie after a won mission, not when a cheat flag is on |
+| 0x4015cb / 0x40169c | the game's own start (before the shell): introf01.smk, then credf01.smk, each played to its end | not done by i76 (its -movie plays one) |
+| 0x402c90 WM_ACTIVATEAPP (0x1c, 0x402efe) | going inactive: 0x44f570 (a movie's sound off) or, with none, 0x4688d0 (the sounds paused); ShowWindow(SW_MINIMIZE); 0x4a80e8 = 0; SetPriorityClass(GetCurrentProcess(), 0x20 normal); in state 1 0x468a50 and 0x47ba70. Coming back: ShowWindow(SW_RESTORE), 0x58dc6c (the display), 0x44f5a0 (the movie's sound on) or, with no movie and no 0x3e state, 0x4688e0 (the sounds); in state 0x10 a redraw; 0x4812b0 (four key words at 0x5e2fb0 / 0x5e2fc0 zeroed), 0x4a80e8 = 1; in state 1 0x468a40 and 0x47ba00 | the focus pause (`unfocused`): no tick, the sound device paused, the controls let go; no minimising (the port's window is not the display's mode) |
+
+The retail missions that call playMovie: T05 (`Ang05f01.smk`, before a teleportOffset) and T06 (`ang06f01.smk`).
+Outros named by the WRLDs: T01 - T04, T08, T12, T15, T17 `outNNf01.smk`, T14 `preview.smk`, T16 `ang16f01.smk`.
+
+## Cutscene looks (the "vidfx" work) - `tools/i76movie.c`, `src/vidfx.c` (port-own)
+
+Nothing rebuilt: the looks and fits are the port's own presentation option (from the MechWarrior 2 port). Read to place
+the V / F keys:
+
+| Address | What it does | Port |
+|---|---|---|
+| 0x402c90 0x402cae .. 0x402d67 | WM_KEYDOWN .. 0x108 (0x100 - 0x108): in state 2 only the Pause key (0x1ff through 0x4e8e90) is acted on; in state 0x20 (a movie) Esc (0x1b) -> 0x44f170 (stop) and Pause (0x1ff) -> 0x44fc00, every other key returns 0 at 0x402d5e; only other states pass the message to the controls (0x480f60, 0x402d75) | V / F (the port's look and fit keys) are taken only in `play_movie`, where the original ignores them |
+
+## SPLASH.EXE, the CD's launcher (the "splash" work) - `tools/i76splash.c`, `tools/i76avi.c`
+
+AUTORUN.INF opens `splash.exe` (its context menu adds `Help.hlp`, `register.exe` and `directx\dxsetup.exe`, which
+SPLASH.EXE itself has no button for). SPLASH.EXE: 68,096 bytes, image base 0x400000, entry 0x404490 (MSVC runtime),
+WinMain 0x403b50. Read with `re/spdis.py` (capstone + pefile like re/sdis.py; function bounds from angr's CFGFast,
+cached in re/out/splashcg.json). Imports: KERNEL32, USER32, GDI32, ADVAPI32 (registry), WINMM (PlaySoundA only),
+WSOCK32 (WSAStartup only) and VIDDLL.dll by ordinal (the AVI player: 0x403f2a open, 0x403f36 play, 0x403f3c
+is-playing, 0x403f42 stop, 0x403f30 close - named from their use). Its resources: IDB_BITMAP (a 42 x 32 all-black
+8-bit DIB, "Movie.bmp"), an icon group numbered 111 (32 x 32 and 16 x 16 at 4 bits, 32 x 32 and 48 x 48 at 8 bits),
+a string table and eight dialogs (CD_DLG, SYSREQ_DLG, UNINST_DIALOG, ...) that nothing uses (no DialogBox import).
+Its strings still name "Ghost Bear's Legacy" and mw2.ini: it is the MechWarrior 2 expansion's launcher re-dressed.
+
+| Address | What it does | Port |
+|---|---|---|
+| 0x403b50 | WinMain: quits if a window "Windows95 Ghost Bear's Legacy" or "MS-DOS Prompt - ZORKDOS" exists or hPrevInstance is set; registers 0x4039d0 / 0x403950, creates 0x403a50, message loop | - (more than one launcher may run) |
+| 0x4039d0, 0x403950 | window classes "Start Interstate '76 Control Screen" (DefWindowProc) and "Start Interstate '76" (0x403510), both with LoadIcon(hInst, "IDI_ICON1") - which the file does not have (its group is number 111) - the arrow cursor and the black stock brush | the black canvas; the window's icon from group 111 (else the CD's ICON.ICO) |
+| 0x403a50 | FindWindow of the control screen: bring it to the top and quit; else a popup (0x80880000) the size of the screen (GetSystemMetrics 0, 1) and on it a 640 x 480 popup (0xc0880000) at ((sw - 640) / 2, (sh - 480) / 2), titled with the class name | full screen black, the 640 x 480 picture centred (largest whole multiple); title "Start Interstate '76" |
+| 0x403510 | the window procedure: WM_CREATE 0x4024b0, WM_DESTROY 0x403500 (0x4034b0 frees, PostQuitMessage), WM_PAINT 0x402420, WM_ACTIVATEAPP 0x402420, WM_DRAWITEM 0x403470, WM_KEYDOWN VK_SPACE and WM_LBUTTONDOWN: the movie stopped (0x403f42, 0x403f30), WM_COMMAND 0x403000 unless 0x412080 (something started) or 0x412068 (the second after MORE) is set, WM_TIMER 0x29a: 0x412068 = 0; WM_TIMER 0x309: while VIDDLL says not playing, 0x402bf0, the timer killed, music.wav again; 0x30f WM_QUERYNEWPALETTE: SetForegroundWindow and a repaint (0x402420), 0x310 / 0x311 (palette changing / changed) for its own window: InvalidateRgn (0x311 after SelectPalette / RealizePalette), 0x401 (WM_USER + 1) plays the opened movie at 0x40f440 (else "Can't play the movie!" and WM_CLOSE) with SetCapture and the 100 ms timer 0x309; 0x3b9 MM_MCINOTIFY successful -> 0x402 -> 0x412060 = 1 | `mouse_down`, `key_down`, `command`, the main loop's movie poll |
+| 0x4024b0 | WM_CREATE: GetDeviceCaps(BITSPIXEL) 4 -> "This product does not support 16 color mode." and close; <= 8 -> 0x40a144 = 0 (WINDOW then asks for 16-bit colour); IDB_BITMAP; the current directory (the CD) at 0x40e0a8; the palette from SP256\SCREEN.BMP's colour table (0x401000, CreatePalette); bitmaps SP256\screen.bmp (0x410fa4 - "Can't find the background" and close if missing), about.bmp (0x410fa8), abti76.bmp (0x40e3dc, not on the CD); installed = 0x4019e0 && 0x401a80 (0x41206c); 0x401d60, 0x4020c0; the background = SCREEN; creates PLAY (installed) or INSTALL, EXIT, set 0; 0x401250 (WSAStartup 1.1) then the browser commands 0x401860 / 0x4018c0; PlaySound("music.wav", SND_FILENAME \| SND_LOOP \| SND_ASYNC) | `use_game`, `load_art`, `start_main`, `music_start` (MUSIC.WAV looped through SDL) |
+| 0x401d60 | the 23 button objects (0x403c80: up and dn bitmap names, id, x, y, w, h; +0 id, +4 up, +0x108 dn, +0x20c x, +0x210 y, +0x214 w, +0x218 h, +0x21c window, +0x224 / +0x228 the bitmaps): BACK 0x7b, BACK 0x7c, abti 0x6a, ABOUT ACTIVISION 0x6b, INSTALL 0x70, ELECTRONIC REGISTRATION 0x69, UNINSTALL 0x6d, I'76 HELP 0x6c, MORE 0x67, EXIT 0x68, PLAY 0x65, PREVIEWS 0x83, TIME COMMANDO DEMO 0x85, DARK REIGN AVI 0x86, MERCENARIES DEMO 0x87, HYPERBLADE DEMO 0x88, A 10 CUBA AVI 0x89, HEAVY GEAR AVI 0x8a, ACTIVISION WEBPAGE 0x96, sinfo 0x97 (no bitmaps on the CD), FULL SCREEN 0x98, WINDOW 0x99, BACK 0x9a; the places and sizes are `BTN[]` | `BTN[]` (same order and values) |
+| 0x40a110 / 0x40a120 | the four sets (lists at 0x40a0c0): 0 {MORE}; 1 {UNINSTALL, PREVIEWS, E-REG, ABOUT ACTIVISION, HELP, WEBPAGE}; 2 {TIME, DARK REIGN, MERCS, HYPERBLADE, CUBA, HEAVY GEAR, BACK 0x7c}; 3 {FULL SCREEN, WINDOW, BACK 0x9a}. BACK 0x7b, abti and sinfo are in none: never shown | `SETS[]` |
+| 0x403da0, 0x403e20 | a button's window: CreateWindowEx("button", 0x5000000b = WS_CHILD \| WS_VISIBLE \| BS_OWNERDRAW) at (x, y + 2), w x (h - 2), its id the command; DestroyWindow and the bitmaps freed | `create`, `destroy`; the hit area is (x, y + 2, w, h - 2) |
+| 0x403470 -> 0x401bf0, 0x403e80 | WM_DRAWITEM: the object for the id (0x401bf0, a switch); the dn bitmap when itemState & 1 (ODS_SELECTED: the mouse holds the button down and is on it), else the up one, BitBlt from the bitmap's (0, 2), w x (h - 2) | `draw`: up normally, dn while held (the flames) - no hover state |
+| 0x402420 -> 0x4023a0 | WM_PAINT: the background 0x41205c BitBlt 640 x 480 at (0, 0) | `draw` |
+| 0x403000 | WM_COMMAND by id: 0x65 0x402ad0; 0x66 (no button) 0x401940 (5 MB free on the disc) and "i76.exe net"; 0x67 0x412068 = 1, 0x402a60; 0x68 PlaySound off, WM_CLOSE; 0x69 WinExec("%s\register.exe"); 0x6a background abti76; 0x6b background about.bmp (0x412074 = 1, never read); 0x6c WinExec("help.exe readme.hlp"); 0x6d installed: "Any files created after Interstate '76 is launched will not be uninstalled ..." then 0x401af0 (the UninstallString of ...\Uninstall\I76DeinstKey run, WM_CLOSE), else "Interstate '76 is not installed."; 0x70 0x402ea0 (WinExec("%s\setup.exe"), WM_CLOSE); 0x79 (no button) WinHelp(help.hlp, 0x1e); 0x7b 0x402910; 0x7c 0x402990; 0x83 0x402840("i76.exe") then 0x402b60; 0x85 / 0x87 / 0x88 the CD's Demo\Time\setup.exe, Demo\Mercs\splash.exe, Demo\Hyper\splash.exe through 0x402f20; 0x86 / 0x89 / 0x8a 0x402e60 (16-bit colour or "Game Preview can only be viewed at 16 bit color mode or higher."), 0x4028e0, 0x402d70(dark.avi / cuba.avi / gear.avi); 0x96 WinExec(the browser command + " http://www.activision.com"); 0x98 0x402f20(the App Paths i76.exe); 0x99 with 0x40a144: the same + " /GDI", else 0x402ef0 ("Your system must be in 16 bit color mode to play Interstate '76 in a window. ..." -> control.exe desk.cpl); 0x9a 0x402c80 | `command` (ASSUMPTIONS.md "splash" for each choice) |
+| 0x402a60 | MORE: 0x412098 = 1, screen 1, set 0 destroyed, set 1 created, timer 0x29a (1 s) | `more` |
+| 0x402ad0 | PLAY: the current set, PLAY and EXIT destroyed; screen 3; set 3 (the background is not reset: after ABOUT ACTIVISION it stays) | `play` |
+| 0x402c80 | BACK 0x9a: set 3 destroyed; screen = 0x412098 ? 1 : 0; background SCREEN; EXIT, PLAY (always PLAY) and the screen's set created | `back_play` |
+| 0x402840, 0x401840 -> 0x401600 | PREVIEWS: the CD-ROM's drive letter from the registry (Enum\...\CDROM ... CurrentDriveLetterAssignment), "%s:\i76.exe" opened, else "Please insert Interstate '76 Disc 1" | the game folder's AVI folder, else the same message |
+| 0x402b60 | screen 2: set 1, PLAY / INSTALL and EXIT destroyed, set 2 created | `previews` |
+| 0x402990 | BACK 0x7c: screen 1, background SCREEN, set 2 destroyed, set 1, PLAY / INSTALL and EXIT created | `back_more` |
+| 0x402910 | BACK 0x7b (unreachable): screen 0, background SCREEN, set 1 destroyed, set 0 created | `back_main` |
+| 0x4028e0, 0x402d70 | screen 7, background IDB_BITMAP (black), set 2 destroyed; PlaySound off; "%s:\AVI\%s" opened through VIDDLL (else "Couldn't open the video driver!" and WM_CLOSE), centred in the client rect, WM_USER + 1 | `movie_screen`, `movie` (tools/i76avi.c decodes; a file that fails goes back to the previews) |
+| 0x402bf0 | the movie over: bitmaps, screen 2, background SCREEN, set 2, timer 0x29a, music.wav again | `movie_done` |
+| 0x402f20 | start a program: CreateProcess(NULL, the command, ..., 0x20 NORMAL_PRIORITY_CLASS, the program's folder as the current directory) - "CreateProcess == 0; ErrorCode:%u" on failure; SetActiveWindow of "Ghost Bear's Legacy"; WM_CLOSE (the launcher ends at once) | `launch` (SDL_CreateProcess in the game folder; the launcher waits, hidden) |
+| 0x4019e0, 0x401a80 | installed: HKLM\...\App Paths\i76.exe (its folder's mw2.ini, "%s net" for 0x66) and HKLM\Software\Activision\Interstate '76 both there, and the exe opens | the game folder holds I76.ZFS and the game program is beside the launcher |
+| 0x401860, 0x4018c0, 0x401250 | the browser: HKCR\http\shell\open\command, else NetscapeMarkup\shell\open\command (cut after its first '"'), + " http://www.activision.com"; only when WSAStartup(1.1) succeeds | SDL_OpenURL |
+
+## Cars far from the camera (the "far" work) - `far.c`, `dyn.c` (`dyn_coarse`, `dyn_uncoarse`)
+
+The camera record 0x4a8488's place and its "far" radius, and what the cars do beyond it.
+
+| Address | What it does | Port |
+|---|---|---|
+| 0x43cf00 | the camera record from a matrix: +0x160 .. +0x174 (0x4a85e8: three doubles) = the matrix's place (+0x28 .. +0x3c) | `far_camera` (the front end hands the place in) |
+| 0x43ca60 | (record, zoom): zoom held within 0.5 .. 8 (`cmp; jge` / `jle` on the bits) into +0x34; +0x8 = screen x zoom / 2c, +0xc = -(+0x30 / c x screen x zoom / 2), +0x14 = sqrt(f^2 z^2 (1 + c^2)) (f = far +0x10), +0x18 = sqrt((600 z)^2 (1 + c^2)) (c = +0x2c = tan(fov / 2)), then 0x43cb40 | `far_camera` (+0x18 only) |
+| 0x4042c0 | (ent, d): dx, dy, dz = ent +0x40 .. +0x50 less +0x160 .. (each stored as a float), d2 = their squares' sum (as a double); (d + +0x18)^2 < d2 -> 2; (d + +0x14)^2 < d2 -> 1; else 0. Callers: 0x429c70 and 0x42b810 | `far_beyond` (2 only) |
+| 0x42b810 | 0x4042c0(ent, 25) == 2. Callers: 0x473590, 0x474eb0, 0x474fb0, 0x464fc0 (network) | `far_car`, `far_mark` (dyn_car.far) |
+| 0x429c70 | (the car's frame) 0x4042c0(ent, 25) == 2 or entity flag 0x20: 0x42b830 (controls) once with the frame's dt (0x450e50); without flag 0x20 0x473440(ent, dt); 0x451210(+0x444, 0.05). Else: vehicle flag 0x20000 -> 0x475b40 first; then the n steps (routes3). Both end with 0x475ee0 (sounds) | `game.c` `car_steps` (flag 0x20 not rebuilt) |
+| 0x473440 | entity flag 0x20: nothing. 0x475c10(ent, flags, 0) (sliding off; the rear tyres' 0x4301f0(.., 0)). Flag 0x20000 clear: normal +0x460 = (0, 1, 0), load +0x46c = 9.8. 0x474750(ent, &flags, &velocity, &s, &spin +0xc8, the matrix, dt). +0xac = \|s\|, +0xb0 = 1 / that (1e30 at 0.0001 or under); surface +0x45c = 2; normal (0, 1, 0); flags \|= 0x20000; 0x42f640(engine, +0xe4, s, flags, +0xe8 < 0, +0x104 (0x42d4f0)) | `dyn_coarse` |
+| 0x474750 | T = +0xe4; -1 with +0xf0 (handbrake) or no gear +0x104; T < 0 (bits above 0x80000000) and +0xf4: T x 2. flags = +0x454 & 0xfffffdf9; the spin +0xc8 = 0. Speed +0xac == +-0 and T not above 0 (`cmp; jg` on the bits): velocity 0, s 0, the matrix as it was: done. F = the forward row; velocity . F < 0: s = -s. a = 0x474bf0(ent, +0xe4 (not T), 0, &F, flags, &a, &grip); yaw = 0x4759b0(ent, s, &spin.y, &grip, &fade) (grip and fade are not read again). P = the place (floats), V = F s, A = right x (-yaw s) + F a; 0x471730(P, V, A, dt). T < 0 and V . velocity < 0: V = 0, s = 0, P = the old place. Else s = \|V\|; T not above 0 and s under 1 (`cmp 0x3f800000; jge`): s = 0, V = 0; else V . F < 0: s = -s. M = 0x452170(+0x460, F); M = 0x451820(-(yaw dt)) x M (0x4527c0); M's place = P (doubles); velocity = V; *s | `coarse` (dyn.c; also the look ahead's step) |
+| 0x473590 | the look ahead's step: dt = 0x450e50; 0x42b810: 0x474750 with the caller's records, else 0x473600 | `dyn_predict` |
+| 0x475b40 | ground (0x477290) under the place: y = its height, normal +0x460 = its normal; 0x470030(ent, (0, 0, 0), 0, 1, dt); flags &= ~0x20000 | `dyn_uncoarse` |
+| 0x470030's fourth argument | 1 (only from 0x475b40): the tipping test is skipped and the car stands on the wheels' plane at once (0x470a8c), the plane's normal turned over first if its y is negative (0x470b3c) | `attitude`'s `snap` |
+| 0x474eb0 / 0x474fb0 | 0x42b810 at 0x474ebc / 0x474fd5: dir / 1.0 at once | `dyn_max_throttle`, `dyn_max_steer` (c->far) |
+
+So a far car drives level at its height (the normal stays (0, 1, 0)): no terrain, no wheels, no 0x472890, no resistances,
+no grip loss; it turns about its middle. Nothing else in 0x429c70's coarse path moves it (0x42b830 writes no place). The
+camera moves after the cars and the drivers (0x401290: 0x425a20 at 0x402333, 0x409020 at 0x402359, call [0x4a8478]
+at 0x402387), so the steps and the drivers test against the camera of the frame before; the drivers' tests
+(0x474eb0, 0x474fb0, 0x473590) use the cars' places after their steps.
+
+## Visual QA fixes (the "glitch" work) - `src/gunmodel.c`, `src/scene.c`, `src/debris.c`
+
+**The guns on the cars (0x486db0, jump table 0x486f68).** After 0x493c10 has split the GDF's GGEO chunk (u32 parts,
+then 12 groups of 100-byte part records) into twelve group pointers at esp+0x10 .. +0x3c, 0x486e2a jumps on the
+hardpoint's type - 3 whenever GDFC +0x14 (the index) is 10 or more, else the HLOC type (+0xb8 of 0x487020's record):
+type 1 -> 0x486e3e (lea esp+0x10: groups 0 - 2, the "..p11gn" parts), type 2 -> 0x486e44 (esp+0x1c: groups 3 - 5,
+"..s11gn"), type 3 -> 0x486e4a (esp+0x28: groups 6 - 8, the turret's "..t11tu" / "..t11gn"), type 4 -> 0x486e56
+(mov edx, [esp+0x40] - a stray load, unused: 0x486e5a skips the build for type 4), type 5 -> 0x486e50 (esp+0x34:
+groups 9 - 11, "..i11mz"). The three groups (detail levels) are built under W+8 (context +0x11c, the weapon's root
+entity whose matrix is the HLOC frame) by 0x493c90(groups, W+8, 3, 1, parts, 0). Every one of the 43 GDFs has parts in
+these groups; the retail VDFs' 100 hardpoints are of types 1 (35), 2 (20), 4 (25) and 5 (20). Before this the port
+drew only the turrets' parts (turret.c).
+
+**Ground pads (0x491650, called at the end of 0x491180).** For each entity of the ground list 0x5e3018 (next at
++0x60): skipped when +0x68 is set or the class (+0x6c) is 5 (the backdrop); its middle (+0x84 through +0x18's matrix,
+0x4525c0) into view space (0x43d2d0) and culled by 0x43d180 with radius +0x90; 0x47dc70(e, 0) must return 1; the
+model (+0x5c) needs 3 or more vertices and a face list. M = 0x4527c0(e's matrix, camera +0x40); the vertices through
+M (0x452740 into 0x58dcb0); for each face (+0x30 next): 0x452890(face plane +0xc, M) - the plane's normal through M's
+rows and d - n . position - and the face is skipped when the result's x is above 0; a record (0x48e060) of type 1,
+n = face +4 corners, kind 0xf4 when option 0x5e14d3 is on (else 0); with kind bit 4 the texture 0x47c320(e, face
++0x20), or without one the colour face +8 and kind & ~0x14; each corner (16 bytes from face +0x40: vertex, ?, u, v)
+gets its view-space point, u, v and the shade min(1, max(0, 0x43a0c0() x strength 0x5e0464) x haze(its depth) +
+0x43a0b0()); the key is the nearest corner's depth (+0x10) and 0x48db50 files it - as a road polygon, so it leaves
+ranges (0x48d0c0) and the shadows and objects over it are painted after it. The class-81 parts (DECOMP "Ground
+pads") are the ground list's entities; the port drew them as parts of their structure (a type-6 record), so the
+pad's record, nearer than a car's shadow (type 3), painted over the shadow.
+
+**The cockpit's own car (0x424550).** 0x4247ed .. 0x4247f9 compare each world-list entry's address with the followed
+object (0x4a8660, set in a cockpit view) and skip it whole - its children with it, so the muzzle flashes that
+0x493300 hangs under the gun's muzzle (debris.c) are not drawn in the cockpit either.
+
+## The cockpit's sounds, the damage diagram's components and the mirror's modes (the "cockpit" work) - `hud.c`, `dash.c`, `sfx.c`, `scene.c`
+
+| Address | What it does | In the port |
+|---|---|---|
+| 0x481c10 (sound part) | after the hands (0x4339d0 in kinds other than 0): in a kind other than 0 and 2 (0x4a8480) and with an object in the followed slot ([0x4a8660] +0), 0x4685d0("ADWIND.WAV" 0x4e935c, it, 0) - a shared loop asked for every frame; in kinds 0 and 2, 0x467770(the name, that object) -> 0x4e923c and, when found, 0x467480 lets it go. 0x481be0 clears 0x4e9238 .. 0x4e9250 and sets the glance state 0x4e9254 = 2 | `dash.c` cockpit_sounds |
+| 0x4765d0(name, part, 0) | the dashboard's sounds: nothing without the part, or when its root (0x42e6b0) lacks entity flag 0x10 (the player's car); else 0x467260(name, part, 0, 0) - which adds 20 to the priority by that same root flag | `sfx.c` sfx_dashboard (at the player's car) |
+| 0x425e50 (from 0x426b60's first call, latch 0x54fa10) | the damage diagram's scales: armour +0x158 .. +0x164 and chassis +0x168 .. +0x174 as 100 / value (0x54f940 .., 0x54f9b8 ..); the components 100 / the maximum their getter gives: engine +0x3c4 0x42f480 -> 0x54f8cc, suspension +0x3c8 0x430650 -> 0x550170, brakes +0x3cc 0x4304a0 -> 0x54fa08, tyres +0x3b8 / +0x3bc / +0x3a8 / +0x3ac (wheel slots 4, 5, 0, 1) 0x42fd90 -> 0x54f890, 0x54fa0c, 0x54f8c8, 0x54fa14 | `hud.c` systems (comp_scale) |
+| 0x42f480, 0x430650 (record +0, +4), 0x4304a0, 0x42fd90 (record +4, +8) (component, &hp, &max) | the hit points and the maximum from the class record (+0x70); 300 / 300 with no record; nothing written for no component | `wreck_components` |
+| 0x4274d0 (from 0x426b60 every frame) | with the zsy panel part (vehicle +0x424): each component's ftol(hp x scale + 0.5) against five rows (24 bytes, name[16], lo, hi) - engine 0x4d46e8, suspension 0x4d4760, brakes 0x4d47d8, every tyre 0x4d4850 (`3tire_off` 100, `_grn` 67 - 99, `_ylw` 34 - 66, `_red` 1 - 33, `_drk` 0; the leading "3" skipped at hi-res, 0x4d4b8c) - outer loop the rows, inner the seven parts; a part whose state differs from the last drawn (0x54fa20 .. 0x54fa38) gets the row's piece at its place (0x4d4228 engine, 0x4d4238 suspen, 0x4d4248 brakes, 0x4d4258 rrtire, 0x4d4268 rltire, 0x4d4278 frtire, 0x4d4288 fltire) by 0x481420(part, zsy panel 0x4d48e2 + 13 x 0x4d4b8c, place, piece, 0x550110); entering row 4 also 0x4765d0("CWSTAT.WAV" 0x4d5280, part) and the part's voice: engine "GDSGC21.WAV" 0x4d52b0, suspension "GDSGC24.WAV" 0x4d52a4, brakes "GDSGC23.WAV" 0x4d5298, each tyre "GDSGC22.WAV" 0x4d528c | `hud.c` systems |
+| 0x427090 | the armour and chassis the same way (places 0x4d41a8 .., rows 0x4d4328 .., last drawn 0x550180 ..; through 0x550140), with CWSTAT.WAV alone on entering `_drk` (0x4271ea ..) | `hud.c` systems (the sound added) |
+| 0x4208f0 (sounds) | 0x420978: returns unless the kind 0x4a8480 is 0 (the radar camera's branch before it). The sweep's angles: a = +0xc x 2 pi / +4 less 2 pi past pi; b = +8 x the same less 2 pi when a is negative (an integer test of a's bits, 0x420e57), otherwise less 2 pi only past pi; a blip whose atan2(x, z) lies in b .. a and is not the target: row 0 and 0x4765d0("CRADAR.WAV" 0x4d3af4, the radar entity +0x7c) (0x420f61); the no-target path walks the list only when the picture has pixels (+0x90 = descriptor +0x80's +0x10). After the walk: a vehicle (or the target) listed -> `radled_1` and, when 0x4d3aa0 is clear, 0x4765d0("CGROWL.WAV" 0x4d3b00, the radar part), 0x4d3aa0 = 1; none -> `radled_2`, 0x4d3aa0 = 0 (0x41fbc0 clears it). The free-running path does all this only on the frames the sweep steps | `hud.c` radar_follow (the angle rule: before, the frame before's angle was wrapped alone, so the step across pi lit nothing) |
+| 0x471040 | eax = 0x5e2a80 when 0x4dd928 is set, else 0 - the 2D dashboard's ninth piece (0x4279c0) | `hud_mirror` from `dash_draw` |
+| 0x471390 (modes) | after the option (0x5e14dd), the surface (0x5e2b18, +0x28) and 0x4dd928: the followed slot (0x423fc0 if none), the camera 0x5e2ae0 from 0x4715d0, 0x439390(surface, 0xea); byte 1: 0x5f31a4 = -10, 0x5f319c = 500, 0x424550, 0x46c5e0, 0x46e950, 0x46d3d0, 0x48d820(cam, 0), 0x427db0(cam, 1); any other: 0x407480(cam), 0x48e8d0, 0x491180, 0x46d3d0, 0x424550, 0x46c5e0, 0x46e950, 0x407b40(cam, 0xef, 0x5e14d1 ? 2 : 1), 0x48d820(cam, 1), 0x427db0(cam, 1); then the blit (above). 0x424550 and 0x46c5e0 / 0x46e950 are called only from here and the radar camera 0x4210b0; 0x42edc0 (the ground scatter) only from 0x407550 | `dash.c` mirror_draw, `scene_draw_objects` |
+
+The dashboard's parts and the damage states: 0x47dc70(child, 4) picks the part's model for detail 4 at its state
+(VGEO group 16 + state, 0x485b80); in all 31 VDFs with cockpit parts (class 29 or 34 in group 16) groups 16, 17 and 18
+name the same models and group 19 (the hulk) none, so there is no cracked or broken dashboard art: what the
+dashboard shows of damage is the zsy panel above. I76.EXE names no crack or glass picture.
+
+## The car carried between T.R.I.P. missions (I76.EXE / I76SHELL.DLL; the "carry" work) - `vsf.c`, `vsffile.c`, `shell.c`
+
+Corrections to "The shell between T.R.I.P. missions": 0x488e60 is the field salvage from the mission's .FSI, not the
+car saved; 0x48c290 (after 0x4878b0) only registers "vehscn.vsf" in the addon file list.
+
+| Address | What it does | In the port |
+|---|---|---|
+| I76.EXE 0x484410 | a mission's name: 0x606e24 = 1 for "m", 2 for "t" (3 letters + ".msn"), 0x606e20 = its number | `trip_number` |
+| 0x4025ba .. 0x402644 | a won mission, not "t04" (strncmp 3): 0x58dc84 = "t12"; 0x488e60(mission); 0x4878b0("addon", "vehscn.vsf") | `vsf_mission_won` (tools after a won mission) |
+| 0x488e60 | salvage management on (0x5e14e4 & 2 clear): "<mission>.fsi", lines of up to 255 (0x453a70); '#' lines out, the rest cut at the first space (0x496df0(c, 8)), 0x488a40(line, -1, 1) | as read |
+| 0x488950 (car) | from 0x429eb0 / 0x42ac90 / 0x42c580 when the dead car is not the player's (0x42e620): 0x4883f0 dump, records 0 .. 0x12 with a value above 0 and a name not "null": 0x488a40(name + .wdf / .gdf / "" (table 0x488a2c), value, 0) | `vsf_car_died` from wreck.c's car_died |
+| 0x488a40 (name, cond, kind) | off with 0x5e14e4 & 2; kind by extension .wdf 0 / .gdf 1, else "eng" 2, "sus" 3, "bra" 4, "spc" 5 ("Unknown Salvage type %s found"); wheels' first 7 characters "wauto_0"; 0x489120(name, kind, 0x606e20 + 1, 0x606e24); appended to kind's node of 0x4e9c24 (made in first-met order): 0x1c bytes {next, name[16], +0x14 cond, +0x18 kind} | `salvage_add` |
+| 0x489120 | table 0x4ea8f0 {records (28 bytes: name, +0x10 first mission in mode 2, +0x14 in mode 3, +0x18 1 = the kind's lowest), compare offset, count}: kinds 0 (+7: a 1, b 3, c 7, d 11), 1 (39 .gdf), 2 eng / 3 sus / 4 bra (+3: 01 - 04), 5 spc (+3); the first record matching; walking back to a lowest one, the first allowed (first mission <= the number) replaces the name; no match: refused | `allowed`, the table as data |
+| 0x4883f0 (vehicle, out) | 96 records of 0x60 (+0x40 value, +0x44 second, +0x50 mount, +0x58 name "null"): 0 - 5 wheels (+0x3a8 .., 0x42fd90 +4), 7 engine (+0x3c4, 0x42f480 +0, "eng%02d" row + 1), 8 suspension (+0x3c8, 0x430650 +0, "sus"), 9 brakes (+0x3cc, 0x4304a0 +4, "bra"), 0xa - 0x10 weapons (0x454f80 / 0x4551d0: W+0xc, W+0x18, the mount), 0x11 - 0x13 add-ons (+0x3ec .. +0x3f4 present: 1; "spc%02d"), 0x40 - 0x4f from +0x138, 0x50 - 0x5f from +0x148 (16 dwords each). The player's car (0x42e620): components / 4.0, armour / 2.0 (ftol) | `dump_car` |
+| 0x4878b0 (folder, file) | mode 2 only (0x606e24); VCST (0x4c: fname + ".vcf", records 7 / 9 / 8 at +0x3d / +0x41 / +0x45, 0x11 - 0x13 bytes at +0x49, records 0x40 and 0x50 both to +0x0d), WLST (records 0 - 5), WPST {+0x50, +0x40, +0x44} for weapon records with a name (last first), then 0x488db0 (SALV 24 bytes per item, kind by kind, then EXIT; nothing for "t12") | `vsf_mission_won`, `vsf_build(.., 0, ..)` |
+| 0x4848d0 / 0x484980 / 0x484a30 | a BWD2 file opened ("BWD2" 8, "REV" 12 = 2), a chunk (tag byte-swapped: "VCST", "WLST", "WPST", "SALV", "EXIT"; size + 8), closed | `vsf_build` |
+| 0x485030 (tail) | mode 2: after the .VCF, "<car>.vsf" if it exists (0x4928c0) through 0x4e9ff8: VCST 0x487570, WLST 0x487730, WPST 0x487810, SALV and ECNK none | `vsf_load` from game_new_car |
+| 0x487570 | VCST: a name other than the car's prints 0x4eaa9c; +0x0d -> +0x138 and +0x158, +0x1d -> +0x148 and +0x168, engine +0x3d -> its record +0, brakes +0x41 -> +4, suspension +0x45 -> +0, +0x2d .. velocity (+0xbc, speed +0xac), +0x39 -> entity +0x48 | the components; armour / velocity / height not (ASSUMPTIONS) |
+| 0x487730 / 0x487810 | WLST: each fitted wheel's record +4; WPST: 0x4552a0(car, mount, ammunition (-1 kept), hit points) | `wreck_component_set`, `combat_weapon_set` |
+| 0x48b420 / 0x487710 / 0x4877e0 / 0x487840 / 0x487880 | the shell's read: a 0xc0 buffer (VCST +0, WLST +0x4c, WPST from +0x64, count +0xbc), SALV to the callback; copied to the shell's 0x101098e0: +0 engine, +4 brakes, +8 suspension, +0xc .. +0x20 wheels, +0x24 mounts, +0x9c conditions, +0x114 the add-on bytes, +0x118 / +0x128 armour / chassis | `vsf_parse`, `vsf_read_shell` |
+| 0x48b540 / 0x48b700 / 0x487c90 | the shell's write: VCST name fname + ".vcf", velocity / height 0, +0x0d and +0x1d both from +0x118; WPST {mount, cond, -1} last first, those with cond -1 left out; EXIT | `vsf_build(.., 1, ..)`, `vsf_write_shell` |
+| 0x1001fdf0 / 0x1001fe10 | SALV: a node at the list's end (where 4) for the catalogue record whose +0x3b is the name; condition as given, or (-1, kind 1) rand() % 100 < 5 full, < 30 full x 3 / 4, < 50 full / 4, else full / 2; else full | `part_new` |
+| 0x10020fb0 / 0x10021370 | the conditions onto / from the car record's parts: types 2, 4, 3, the wheels (+0xc, +0x10, then six: +0x14 .. +0x20, four: +0x1c / +0x20), the weapons by mount; armour / chassis 0x1008ba68 / 0x1008ba50 | `vsf_read_shell` / `vsf_write_shell` |
+| 0x100206a0 / 0x10020070 | the record's armour (+0x7fc) / chassis (+0x80c) into 0x1008ba68 / 0x1008ba50; NEW TRIP's sets 0x101099f8 / 0x10109a08 from 0x1008ba74 / 0x1008ba5c only | `car_parts`; ASSUMPTIONS |
+| 0x1001cc10 / 0x1001c7a0 | user.rpr: u32 count, u32 in repair, per part a 32-byte node + 84-byte record; after a won mission (the outcome 1) the first ones (in repair) come back whole (+0xc = record +0x4c) into the van (+0x10 = 2); then six lists | `van_add` / `van_keep` (in memory) |
+| 0x1000eb00 | the PARTS box: a press right of x1 - 12; line 0 / 1 / 2 -> 0x1000d6d0(DATABASE 36, frame 0 / 1 / 2, ENGINES / SUSPENSIONS / BRAKES list, hot records 0x1005f828 / 38, 0x1005f8a8 / b8, 0x1005f888 / 98); 3 + -> 0x10007930 (tires) | `parts_picker` |
+| 0x1000d6d0 / 0x1000d4c0 | the picker at (0xea, 240 - h / 2), 172 x h (0x1005f8c8: 136, 136, 152, 252, 252, 220); shadows; the list's parts with bars and "{ %s" / "| %s" / "} %s" at (x + x0 + 3, y + y0 + 1 + line x 0x1006af60) in font 69; a press in the list: the PARTS line's part to the van (2), the picked one into the car (1), out of the repair order; CANCEL; closing restores (x, y, w + 10, h + 10) | `pick_draw`, `pick_frame` |
+| 0x1000e7d0 / 0x1000da90 / 0x1000ed10 / 0x1000e640 | SELECT REPAIRS (481 < x < 605, 240 < y < 259 in box 4): frame 6 at (16, 96) 608 x 288, hot records 0x1005f908 .. 0x1005f9b0 (6 lists, DONE, CANCEL); a list's line: not whole -> into repair (old +0x10 kept at +0x18) if the time (0x10008190: weight 0x1005cbc0[type] x 3 / 2 / 1 by thirds of full) stays within 32 (0x1006b328 from 0x10003c80); in repair -> back; DONE: the repair order 0x1005c904 = those in repair, 0x10006f50 empties their PARTS lines; CANCEL: +0x18 back | `repair_picker`, `pick_frame`, `repair_cost` |
+| 0x100064a0 | the REPAIR ORDER box (0x1005cac0: 450 .. 616, 48 .. 263): cleared, ten lines from 0x1006b0f8 at (x0 + 1, y0 + line + 2), bars, names; 0x10010e70(time / 2) | `repair_order_draw` (no time bar) |
+| 0x10006320 | the form's PARTS / SPCL. lines' bars | `repair_draw` |
+| 0x100337c0 / 0x10033880 (0xc00d) | the car before mission 17: DATABASE 27, shapes 64, hot list 0x10066b60 (4 records), highlight places 0x10066bb0; a press: I76PLYR.DEF, vcgcourf / vgoonf / vstankf / vhelif.vcf into the record, the catalogue, addon\vehscn.vcf, vehscn.vsf, the block's car -> 0xc010 | `car_choice`, `car_choice_frame` |
+| I76.EXE 0x4015cb / 0x40169c | introf01.smk, then credf01.smk, each through 0x44ed90 until 0x44ed50 says it ended (WM_QUIT ends the program) | `tools/i76.c` |
+
+## The drivers' clear line and the other cars' radar targets, landed (aiclear2) - `ai_combat.c`, `ai.c`, `ai_aim.c`
+
+Both were read before (t0913, aimtests) and held back because they change the fights; aiclear2 lands them as the
+original has them (ported from the aiclear work on 0.16.0, re-read against the disassembly on 0.17.0). The scripts'
+runs are not re-tuned here (CHANGELOG "aiclear2").
+
+| address | what it does | port |
+|---|---|---|
+| 0x413570 (car, target) | p = 0x4223e0(car), q = 0x4223e0(target) (the bounding spheres' centres), both + 1.5 in y (0x4a53a8). The ground: 0x45cfd0(a copy of the car's entity from +0x18 with its position y + 1.5 (0x4a53b0, a double), q) - from the car's *origin*, not p; a hit refuses. Then v = (q - p) x 0x450e60 (1 / dt) and, for each object of the collision lists (0x46b1e0 / 0x46b230: 0x57717c then 0x577180) that 0x42e570 does not call a vehicle (classes 1, 8, 9) and that is not the target: its record's sphere (0x471b30: 0x4240e0's centre, 0x425be0's velocity) with radius [+0x10] + 3 (0x4a53b8) against the point p moving at v for dt (0x46a1d0, the frame's time from 0x450e50), then 0x476610(p, v, the record, ..., grow 3.0 = 0x40400000, faces 0); the first hit refuses. 1: clear | `line_clear` (the objects through `ai_line_object`, ai.c) |
+| 0x42e570 (entity) | 1 for classes 1, 8 and 9 (+0x6c), else 0 (0 for no entity) | (in `line_clear`) |
+| 0x46b1e0 / 0x46b230 | the first / next list node of the moving list 0x57717c, then the fixed list 0x577180 (cursor 0x57716c, which list 0x577174); the node's +8 is the record handed back, whose +0 is the entity (0x4136e8) and +0x10 the sphere's radius (0x413707) | the port's solid entities (ASSUMPTIONS "ai.c object lists") |
+| 0x471b30 (record) | 0x425be0(entity) (velocity) and 0x4240e0(entity) (sphere centre) into one 0x18-byte point-and-velocity | `sphere_of`, `motion_of` |
+| 0x420170 (car, radar record) | (re-read for aiclear2; as in "The aim tests by family") no player's car (0x423fc0): nothing. Class 8: the player's car unless destroyed (flag 0x200) or jammed (0x421e30); any other class: the driver's (+0x70 -> +0x108) +0xa9b4 refreshed by 0x41f890 unless jammed. Not tied to the camera: 0x425b00 calls it for every radar every frame, near or far (0.17.0's far step does not touch it) | `aia_radar_tick`, every tick |
+| 0x421ba0 (car) | the radar target: vehicle +0x434 (the radar entity) -> its record +0x54 -> [+0] (for a computer car, 0x420170's pointer to the driver's +0xa9b4, so the driver's current order target) unless its handle word +8 is not 0 | `proj_radar_target` |
+
+The ground test's segment runs from the car's origin, the objects' from its sphere centre; the port had both from
+the origins and the target's origin. The objects' test is the one 0x4158c0 makes for the buildings ahead (ai.c
+`point_hits`: kind 3 parts by their sphere + grow, poles and signs on the sphere, the rest on the part's box grown,
+faces never), so `ai_line_object` shares it.
+
+### Which cars have a radar (aiclear2)
+
+| address | what it does | port |
+|---|---|---|
+| 0x494790 (part record, ...) | making a model part's entity (from the part walkers 0x493ed0 and others): with its flag argument set, 0x425700(entity, record +0x5c) - the part's class (VDF/SDF part record +92) is the entity's class and puts it on 0x425b00's list | `def_part.cls` |
+| 0x4d3c20 row 15 | class 0x22 (34): record maker 0x41ff50 (the 0xb0-byte radar record), set-up 0x41fff0, frame 0x4202d0 | - |
+| 0x41fff0 (radar entity) | +0x78 = 0x42e6b0(entity) (the vehicle it hangs under), +0x7c = itself; the vehicle's record +0x434 = the radar entity; for the player's car also the HUD's radar (0x482ea0, 0x47e8b0 with 0x4208f0) | `game_entity.has_radar` (car_setup: a class-34 part in the VDF's group 0) |
+| 0x421ba0 (car) | record +0x434 0 (no radar entity): 0 - no radar target, so a turret rests (turret.c 0x455560) and a radar missile flies straight; else +0x70 -> +0x54 -> [+0] unless its word +8 is not 0 | `aia_radar_tick` leaves a car without one at -1 |
+
+So a car without a class-34 part has no radar record at all: 0x4202d0 / 0x420170 never run for it and its turrets
+never aim. On the disc that is vdillo1 (varmdilo.vdf, the Armadillo) and the trailers (vxcargo, vxtanker, no .VCF);
+no mission's .MSN and no melee list names vdillo1, so no run changes from it. The player's car is left to radar.c
+(every car the player can drive has the part).
+
+## T12's turrets and Disco (the "rt2" work; script only, no code rebuilt)
+
+Read from t12.msn's script with `i76tool <dir> fsm t12` (entity numbers are the script's; v = script variable):
+- **Machines 25 - 27** (start 4012; entities 13, 14, 15 = gun1 sp1turr, gun2 c3turr, gun3 flm4turr): setArtillery(0)
+  at once; then, until the turret is dead: v43 == 1 (the copter dead, machine 8) starts a timer and 15 s later
+  setArtillery(1); v48 == 1 (speedy's failure flag) or v54 == 1 sets it at once; isAttacked with whoShot == the player
+  sets it and v54 = 1, waking the other two.
+- **Machine 3** (start 2991; entity 2 = DISCO, t12fp03, placed at 3352, 47938): sit until v43; then setSkill,
+  setAgg(3), teleport onto path 18 (at 270; it lands at 3790, 46895 by the gate "nostro"), sit 13 s, attack the
+  player; dead at any point: v53 = 1 and success(3). Machine 32 (start 4274, entity 9 = speedy) is alike but with
+  teleportOffset (0, 270, 2000, 0) before its 13 s and attack (not traced further).
+- In the port the player's car stands still for the 13 s after the copter dies (until objective 2, 278.0 s when the
+  copter dies at 265.5 s); machine 20 (start 3646, among its arguments v43) has pushCam / popCam - presumably that
+  cut-away. Not traced further (a harness observation only).
+
+## The rest of the build and repair form, user.mel, the channel list (I76SHELL.DLL; the "fidshell" work) - `shell.c`
+
+Corrections: the form's hot list in a T.R.I.P. has no record 8 (the vehicle's name: 0x10005ca0 takes 0x1005cb40 out,
+0x10005d52), so the name is not edited there; 0x10034c60 (the car choice's and the scrolled lists' hit) is strict (x0
+< x < x1, y0 < y < y1) and returns the record's id; the form's line lists hold capacity +0 / count +4 / array +8
+(0x10034920), and 0x10006320 walks the capacity.
+
+| Address | What it does | In the port |
+|---|---|---|
+| 0x100043d0 (cases) | the form's frame: 0 PARTS -> 0x1000eb00; 1 the weapons box (0x1005ca60, list 0x1005c908): x < 0xfe the line's part to the van (+0x10 = 2, even the placeholder) and, when its code (+0x2e) is not "null", the line = the placeholder 0x1005c920 (type 7); x >= 0xfe and a line there: 0x10007590(line, 1); 2 the droppers' box (0x1005ca80, 0x1005c90c): the same without the +0x10 = 2, 0x10007590(line, 2); 3 SPCL. (0x1005c910): x < 0xfe as 1 (type 0xc), else 0x1000f310; 4 REPAIR ORDER: SELECT REPAIRS (481 < x < 605, 240 < y < 259) 0x1000e7d0, else 0x10007040 and 0x100064a0 when it answers 1; 5 DEFENSE 0x1001ee50 / 0x1001eec0 / 0x100065e0; 6 nothing; 7 FIELD SALVAGE; 8 the name (melee only); 9 DONE; 11 SAVE BOOKMARK | `repair_frame`, `form_press` |
+| 0x10005ca0 / 0x10005ba0 | the form's start / refresh: 0x10006c20; the hot list from 0x1005ca40 .. 0x1005cb60 (+ 0x1005cba0, less 0x1005cb40 in a T.R.I.P.; 0x1005cb80 in a melee); line lists PARTS 7, weapons 6, droppers 4, SPCL. 3; the weapons box's y1 = 165 + (Fwd + Top + Rear) x line, the droppers' y0 / y1 under it; the lines filled by the callbacks 0x1006b0ac / 0x1006b238 / 0x1006b128 (refresh 0x1006b04c / 0x1006b12c / 0x1006b1b0) - the T.R.I.P.'s set by the salvage screen's ACCEPT (0x10035760: 0x10036ec0, 0x10036fc0, 0x10037910, 0x10037400, 0x100374b0, 0x10037960), the melee's by 0x100136c7 (0x10018ba0 ...) | `repair_form` -> `form_hardpoints` |
+| 0x10006c20, 0x10006110, 0x10006bd0 | the weapons labels from the car record's hardpoints (+0x864 count, +0x868 {mount, side, type}): type 1 / 3 "#n Top" (0x1006b100), 2 / 5 side 1 "#n Fwd" (0x1006b208), side 2 "#n Rear" (0x1006af40), 4 "#n Dropper" (0x1006b0b0); mounts Fwd, Top, Rear at 0x1006b2a8 (0x10006bd0: a mount's line, else count - 1). Drawn at (x0 - 0x4b, y + 3) in font 71 with the arrow at (0xfe, y), Fwd, Top, Rear, Dropper from y0 + 1; then "Hand" (x0 - 0x4b, 0xff) font 71 and ".45 CAL" (0x6c, 0xfb) font 69 | `form_hardpoints`, `weapons_draw` |
+| I76.EXE 0x489cf0 (weapons) | one part record per HLOC hardpoint in order: type by the hardpoint's (4 -> 8, 6 -> 10 / 9 by side 3 / 4 - else "ERROR weapon has handgun class", 3 -> 11, else 7), +0x14 / +0x18 the record's words, name the weapon's or "EMPTY" (0x4eacfc), mount at +0x784; the hardpoints {mount, side, type} at +0x868 | `car_parts` (slot = mount) |
+| 0x10036fc0 | the T.R.I.P.'s weapons lines: per record part of type 6 / 7 / 11 (0x1001c690) the WEAPONS list's first node of its name in the car not yet on a line, at 0x10006bd0(mount) (the placeholder when "EMPTY" or none); type 8 (0x1001c6b0) likewise appended to the droppers; then the WEAPONS list split: catalogue type 8 to 0x1005c918 in order, the rest to 0x1005c914 by 0x1001bb40 | `weapon_on`, `ls_open` |
+| 0x10037910 / 0x10037960 | SPCL. lines = the SPECIALS list's first three when in the car, else the placeholder; refresh: a line whose node left the list becomes the placeholder | `form_parts` (slot = line) |
+| 0x10006320 / 0x100063e0 | a line box drawn: its place (x0, y0, x1 - x0 - 0xe, y1 - y0 + 1) from the picture; each line's bar (0x10036600) and catalogue name at (x0 + 1, y0 + 2 + line) font 69 (0x10006320: every line of the capacity, empty ones too; 0x100063e0: the count, non-empty only) | `weapons_draw` |
+| 0x100064a0, 0x10010e70 | REPAIR ORDER: from 0x1006b0f8 at most ten nodes of 0x1005c904, their times (weight 0x1005cbc0[type] x 3 / 2 / 1) summed, at most 32, halved -> 0x10010e70: frame t of DATABASE 63 (0x1005fb50, 0x10010fe0) at (0x26a, 0x30) | `repair_order_draw` |
+| 0x10007040 | a REPAIR ORDER press: 0x10036980 with the scroll record 0x1005ca10 ({scroll}, up {0, 450, 468, 48, 64}, down {0, 450, 468, 235, 264}); -3 / -2 move 0x1006b0f8 too; a line's node +0x10 = 2, out of 0x1005c904 | `repair_order_press` |
+| 0x10003c80 | (from 0x10012d90 only) the form's state cleared; the placeholder's record 0x1006b250 = "Empty" / "null" / "null"; 0x1006b328 = 32 (the repair limit) | ASSUMPTIONS (the limit) |
+| 0x1000f5e0, 0x1000dc30 | the scrolled list: record {x, y, w, h, list x0, y0 (made absolute), lines, scroll, count, pick +0x24, draw +0x28, hot list +0x2c, picked +0x30}; opening draws the shadows (x + 6, y + h, w, 6), (x + w, y + 6, 6, h), the frame (DATABASE 36), keeps the screen (0x1002fa48 -> 0x1006c2e0), scroll = the given if count > it; its frame: a press, the hot record (0x10034c60 from the corner): 0 up / 1 down (while the button is held, Sleep(100) a step: the kept screen back over (x0, y0, w, h), the list drawn), 2 a line below the count (an optional refusal 0x1005f814 first) -> +0x30 and close, 3 close; closing: (x, y, w + 10, h + 10) from the picture, +0x24 | `ls_open`, `ls_frame`, `ls_close` |
+| 0x10007930 / 0x100076c0 / 0x100077f0 | tires: record 0x1005cc48 (x 234, y 106, 172 x 268, list (17, 48), 11 lines), hot 0x1005cbf8 (18..36 8..24, 18..36 235..251, 17..155 48..231, 88..158 241..257), frame 10, the WHEELS list, scroll 0x1006b120; pick: +0x10 = 1, off any PARTS line 3 - 7, the line's old node +0x10 = 2, out of the repair order, 0x1006b204 = 1, 0x10006780; draw: bar and "{ %s" / "| %s" / "} %s" at (x0, y) | `ls_*` (LS_TIRES) |
+| 0x10007590 / 0x10007120 / 0x10007220 / 0x10007360 / 0x10007450 | weapons (kind 1: 0x1005c914) and droppers (2: 0x1005c918): the same record, frame 8, scroll 0x1006b1f8; the picks as the tires' on the weapons / droppers lines | `ls_*` |
+| 0x1000f310 / 0x1000f0b0 | specials: x > x1 - 12 -> 0x1000d6d0(frame 5, the SPECIALS list, hot 0x1005f848 {13, 158, 29, 182}, 0x1005f858 {89, 158, 194, 208}), +0x10 = the SPCL. line; a pick: "Empty" refused; the line's node +0x10 = 2; the picked one off its line, or the first line of its name emptied (+0x10 = 2); on the line, +0x10 = 1 (not out of the repair order) | `specials_pick`, `specials_frame` |
+| 0x10007d70 (turrets) | after the wheels: along the weapons lines, catalogue +0x22 == 11: a second -> note 0x1a; one whose mount's hardpoint record (+0x868 + mount x 12 + 8) is not type 1 -> note 0x1c | `turret_note` |
+| I76.EXE 0x489930 | a weapon's catalogue record from its GDF (GDFC = the record + 0x14): +0 name, +0x2e code (GDFC +0x38), +0x3b the file, +0x4c GDFC +0x30, +0x50 GDFC +0x34 (float); family (+0x10) 1 -> type 9, +0x22 = 10; 2 - 5 -> 7, +0x22 = 11 when the index (+0x14) >= 10; 6 -> 8; else an error and exit | `gdf_kind` |
+| 0x100065e0 | the total weight: "%d LBS" at (0x21a, 0x1a4), see ASSUMPTIONS | not rebuilt |
+| 0x1002c470 / 0x1002c3b0 | user.mel (80 bytes): +0 the list entry 0x1006cbe4, +4 the car (the record's +0x38), +8 the variant (0x1006c79c), +0xc the slots (0x1008a524; reset after reading), +0x10 char[32] the entry's name (0x1006c7c0), +0x30 char[32] the driver (0x1008a500); the reader copies +0x34 to 0x1006c750 (a name 0x100298b8 takes in the network set-ups). Read by 0x10012d90 at every entry of the set-up (none: "Unnamed", entry 0, variant 1, car 0, "The Crater"); written at 0x1001544f when the set-up is left other than by CANCEL (an instant melee's driver = slot 0's name first) | `mel_read`, `mel_write` |
+| 0x1000c020 / 0x1000af20 | Control Configuration's left click: the channel list from the game's device objects, ASSUMPTIONS ("ctlcfg.c channel list") | not rebuilt |

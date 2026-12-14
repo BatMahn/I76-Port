@@ -76,6 +76,13 @@ jobs:
           echo "$out"
           echo "$out" | grep -q "game folder was not found"
 
+      - name: Start the launcher (off-screen, no game data - it must ask for the game folder)
+        run: |
+          out=$(LD_LIBRARY_PATH=$SDL3_DIR/lib SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy HOME=/tmp/nohome I76_SAVE_DIR=/tmp/nosave \
+                build/i76splash -windowed -test "wait 200; quit" 2>&1 || true)
+          echo "$out"
+          echo "$out" | grep -q "no game folder found"
+
       - name: Package (zip, .deb)
         run: sh scripts/package_linux.sh $VERSION x86_64
 
@@ -133,6 +140,9 @@ jobs:
         run: |
           mkdir -p dist/I76-Port
           cp build/*.exe $SDL/bin/SDL3.dll dist/I76-Port/
+          # splash: I76.exe is the launcher (the CD's SPLASH.EXE rebuilt), i76game.exe the game it starts
+          mv dist/I76-Port/i76.exe dist/I76-Port/i76game.exe
+          mv dist/I76-Port/i76splash.exe dist/I76-Port/I76.exe
           x86_64-w64-mingw32-strip --strip-all dist/I76-Port/*.exe dist/I76-Port/SDL3.dll
           # nothing but Windows' own DLLs and SDL3.dll
           for f in dist/I76-Port/*.exe; do
@@ -169,6 +179,7 @@ jobs:
           L=$(brew --prefix sdl3)/LICENSE.txt; [ -f "$L" ] && export SDL3_LICENSE=$L
           sh scripts/macos_app.sh $VERSION
           dist/I76-Port/I76-Port.app/Contents/MacOS/i76 -h || true
+          dist/I76-Port/I76-Port.app/Contents/MacOS/i76splash -h || true
 
       - uses: actions/upload-artifact@v4
         with:

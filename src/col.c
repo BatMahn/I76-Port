@@ -440,6 +440,7 @@ int game_collide(game *g, float dt)
     static body cars[256], fixed;        /* 256: the original's limit on objects */
     static const float still[3] = { 0, 0, 0 };
     int n = 0, hits = 0;
+    if (g->scn) scene_links_clear(g->scn);   /* fidrender: the links are the frame's (0x48d820 clears them after drawing) */
     for (int i = 0; i < g->nent && n < 256; i++) {
         game_entity *e = &g->ent[i];
         if (!e->has_car || !e->solid) continue;
@@ -493,6 +494,9 @@ int game_collide(game *g, float dt)
                 fixed.vel[k] = 0;
             }
             reach(&fixed, dt);
+            /* fidrender: 0x469db0 links the pair for the picture once 0x469f80 has found the reaches overlapping
+             * (0x577170) - 0x48d530, the depth buckets' links (scene.h); the picture only */
+            if (g->scn && reaches_overlap(a, &fixed)) scene_link(g->scn, s->scene_id, a->e->scene_id);
             if (!reaches_overlap(a, &fixed) || !spheres_meet(a, &fixed, a->radius + fixed.radius, dt)) continue;
             car_box(a->e, &abox);                  /* 0x479d10's copy of the moving object */
             int parts = scene_object_models(g->scn, s->scene_id), hit = 0, k = 0, boxed = 0;

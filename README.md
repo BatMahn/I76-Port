@@ -25,10 +25,11 @@ it reads the original's INPUT.MAP and GAMEKEY.MAP for keyboard, mouse and gamepa
 the T.R.I.P. and training; tyres, horns and the CD music (from your own rip) play. What doesn't yet: the rest of the
 menus, saving, multiplayer, and testing beyond the headless runs. The details follow.
 
-### Where it is: fourteenth milestone - helicopters, route links, the whole arsenal, faster drawing
+### Where it is: eighteenth milestone - the drivers fight as the original's do
 
-The headless test runs below were each tuned against the game as it stood when they were written; with 0.14.0's
-changes several of them lose as they stand and are being re-tuned (KNOWN_ISSUES.md, "Headless test runs").
+Every story mission (T01 - T17), the training (A01) and five of the seven scenarios are won headless by the test
+drivers of `i76sim` at 30 frames a second (`scripts/*.sh`) - since 0.18.0 several only with turret salvage given to
+the test car (KNOWN_ISSUES.md, "Headless test runs"). The runs are test drivers, not part of the game, and fragile.
 
 Not the game yet, but the first mission now plays through to its end the way the original's code plays it: the
 opening shots with both cars rolling down the highway under the script's control, your partner leading you to
@@ -71,8 +72,8 @@ drawn through the original's palette and lighting rules, with its dashboard, rad
   collision, landing, weapon, explosion and siren placed where it happens - the original's voices, priorities,
   ranges and sound objects, mixed in stereo with DirectSound's distance and pan rules standing in for Windows'.
   Tyres (skids, turns, rolling on dirt, sand and gravel), horns, the starter's ignition samples and the projectiles'
-  hit sounds (`src/vsnd.c`); the CD's music from your own rip of its tracks (`src/music.c`, WAV files in a `music`
-  folder - FOLDER_SETUP.md).
+  hit sounds (`src/vsnd.c`); the CD's music from your own rip of its tracks (`src/music.c`, WAV, FLAC, MP3 or Ogg
+  Vorbis files in a `music` folder - FOLDER_SETUP.md; the compressed ones decoded by miniaudio, `src/musicdec.c`).
 - **Picture** (`src/scene.c`, `src/swr.c`): drawn by the original's rules - every pixel a palette index lit
   through the mission's LUM table, the time of day choosing the light and the sun or moon; terrain as a quadtree of
   tiles with three detail textures, coarser with distance; roads textured by type from the mission's .RTM; the sky,
@@ -118,9 +119,10 @@ raiders outlast the scripted gunner's armour and ammunition.
 **Scenarios S01, S02, S03 and S07** are won the same way (S04 won on its own branch but loses now that shots can meet trees, signs, ramps and bridges) (`sh scripts/scenarios.sh <gamedir>`; CHANGELOG,
 "scen"): 15 min 56 s, 11 min 29 s, 13 min 51 s, 13 min 17 s and 3 min 27 s. S03 and S04 needed the script's entity
 table to grow as the original's does (nearestBlg, nearestEnemy, whoShot & co. add what it lacks: `src/stab.c`) - the
-wrecking cars had attacked the player instead of the buildings. S05's bus now reaches its bridge, but the player
-must take the jump before it or the bridge is blown, which the harness has not managed; S06 waits for a way over the
-border fence (KNOWN_ISSUES).
+wrecking cars had attacked the player instead of the buildings. Re-tuned for 0.14.0 (CHANGELOG "tune4") all seven
+win at 30 frames a second: S01 16 min 37 s, S02 7 min 9 s, S03 8 min 9 s, S04 7 min 30 s, S05 9 min 20 s (the jump
+across the canyon at road 9's end saves the bridge), S06 5 min 34 s (the shot-down grain hopper is the ramp over the
+border fence), S07 4 min 32 s.
 
 With the drivers' route links across bridges and the helicopters' flight in (CHANGELOG "routes3", "heli"), the
 runs above were re-tuned - the harness only, the game unchanged for them (CHANGELOG "land") - and win at 30 frames a
@@ -165,20 +167,21 @@ the original's software mode) and shown through SDL3's 2D renderer, so no partic
 | System | Release download | Notes |
 |---|---|---|
 | Linux x86-64 | `linux-x86_64.zip` (any distribution with glibc 2.35+), `.deb` (Debian 12+ / Ubuntu 22.04+), `.rpm` (Fedora) | X11 or Wayland; PulseAudio, PipeWire or ALSA. The zip and the `.deb` carry their own `libSDL3.so.0`; the `.rpm` uses Fedora's `SDL3` |
-| Windows 10 / 11 x64 | `windows-x64.zip` | `SDL3.dll` sits beside `i76.exe`. A console window opens with the game: the script's messages go there |
-| macOS 14 (Sonoma) or newer, Apple Silicon | `macos-arm64.zip` | `I76-Port.app` plus the command-line tools. The app is not signed (see "macOS: the app is not signed") |
+| Windows 10 / 11 x64 | `windows-x64.zip` | Start `I76.exe`, the launcher; the game is `i76game.exe` beside it, with `SDL3.dll`. A console window opens with the game: the script's messages go there |
+| macOS 14 (Sonoma) or newer, Apple Silicon | `macos-arm64.zip` | `I76-Port.app` (it opens the launcher; the game is inside it) plus the command-line tools. The app is not signed (see "macOS: the app is not signed") |
 
 ## Build
 
 Needs a C99 compiler, make and, for the game and the viewer, pkg-config and SDL3 3.2.0 or newer (development
-files). The command-line tools need nothing beyond the C library.
+files). The command-line tools need nothing beyond the C library; the music's decoders (miniaudio, stb_vorbis) are
+in `third_party/` and built with the rest.
 
     macOS:                              xcode-select --install; brew install sdl3 pkgconf
     Linux (Fedora 42+):                 sudo dnf install gcc make pkgconf-pkg-config SDL3-devel
     Linux (Debian 13 / Ubuntu 25.04+):  sudo apt install build-essential pkg-config libsdl3-dev
 
     make                 # build/i76tool, i76shot and i76sim - no dependencies
-    make i76             # build/i76 (the game) and build/i76view - SDL3
+    make i76             # build/i76 (the game), build/i76splash (the launcher) and build/i76view - SDL3
     make check I76_DIR=/path/to/I76-game
     sudo make install    # /usr/local/bin and /usr/local/share/doc/i76-port (PREFIX=, DESTDIR=)
 
@@ -210,7 +213,7 @@ CD** - the whole disc copied as it is. What the port uses from it:
       MISSIONS/    REQUIRED - the missions (*.MSN) and their terrain (*.TER)
       CUTSCENE/    optional - the Smacker cutscenes (*.SMK); without it the missions start without their intros
       ADDON/       optional - loose replacement files, read before the archive
-      music/       optional - your rip of the CD's music tracks as Track02.wav, Track03.wav, ... (FOLDER_SETUP.md)
+      music/       optional - your rip of the CD's music tracks as Track02.wav (or .flac, .mp3, .ogg), ... (FOLDER_SETUP.md)
 
 Names are found whatever their case. The rest of the disc (the Windows installer, DirectX, help files, `I76.EXE`) is
 not used but does no harm. **See [FOLDER_SETUP.md](FOLDER_SETUP.md)** for the full listing of a working folder and
@@ -222,16 +225,22 @@ as the first argument. If none is found it says so in a message box.
 
 ## Playing
 
+The packages start with **the launcher** (below): the CD's own start screen, from which PLAY starts the game. The game
+can also be started directly:
+
     i76 [I76-game]                                  # the original's main menu: TRIP -> NEW TRIP or TRAINING
     i76 [I76-game] [mission] [-nomovies] [-keypad]   # straight into a mission, after its intro cutscene
     i76 [I76-game] -movie introf01.smk     # play a cutscene
+    ... -fullscreen | -windowed, -integer | -smooth   # the window (kept for next time, below)
 
 Missions: `t01`-`t17` the T.R.I.P. story, `s01`-`s07` scenarios, `a01` training, and `m01`-`m15` the melee maps,
 played as the original's single-player INSTANT MELEE (the player's car and a computer opponent at the map's spawn
 points; `src/melee.h`). Without a mission the game opens the original's main menu
 (mouse, or the port's arrow keys / Enter / Esc); a won T.R.I.P. mission goes to the field salvage screen and the
-build and repair form (DONE plays the next mission, in the T.R.I.P.'s own car), and Esc in a mission returns to the
-menu. `-missionselect` adds the developers' hidden mission list. Or name a mission on the command
+build and repair form (DONE plays the next mission, in the T.R.I.P.'s own car), and Esc in a mission opens the
+original's in-game menu (Spanner's Cafe: Abort Mission - Replay, Reconfigure, Abort, Exit Game -, Play Options,
+Graphic Detail, Audio Control; mouse only, Esc closes it). OPTIONS' Control Configuration rebinds a function: right
+click its line, then press the key or button. `-missionselect` adds the developers' hidden mission list. Or name a mission on the command
 line (on Windows, a shortcut's target or a command prompt; on macOS, `I76-Port.app/Contents/MacOS/i76 t03`).
 
 The controls are the game folder's own `INPUT.MAP` and `GAMEKEY.MAP`, read and run as the original does
@@ -261,7 +270,14 @@ The controls are the game folder's own `INPUT.MAP` and `GAMEKEY.MAP`, read and r
 | M | map |
 | Pause | pause |
 | Ctrl+P, F12 | save a screenshot (PNG) |
-| Esc | quit |
+| Esc | the in-game menu (again: close it) |
+| Alt+Enter (macOS also Cmd+F) | full screen on / off - anywhere, menus and cutscenes too (the port's own) |
+| V / F (in a cutscene) | the cutscene's look / shape - see "Cutscene looks" (the port's own) |
+
+A cutscene stops on Esc or the left mouse button, as in the original (other keys do nothing - but the port's V and
+F, "Cutscene looks" below; Pause holds it), or on any gamepad button. Besides the mission's intro, the scripts' own
+cutscenes (T05, T06) play in the mission while the game waits, and a won mission's end cutscene plays after it - when
+their files are in the game folder (`CUTSCENE/`).
 
 In the original's key names "UpArrow" ... are the **keypad's** keys, so the shipped `INPUT.MAP` drives on the keypad
 and looks around with the arrow keys. The port swaps the two by default, so that keyboards without a keypad (most
@@ -272,6 +288,60 @@ East (B / circle) cycles the weapons; the rest of the sticks, triggers, buttons 
 `INPUT.MAP` as `joystick1` `Throttle`, `Rudder`, `5thAxis`, `6thAxis`, `Button1` - `Button11` and `HatUp` ...
 (tools/i76.c lists the layout). The game runs in fixed 1/30 s steps whatever the screen's rate (see "Game speed"
 above).
+
+### The launcher
+
+`i76splash` (`I76.exe` in the Windows zip, what `I76-Port.app` and the Linux menu entry open) is the CD's autorun
+program, `SPLASH.EXE`, rebuilt from its code (`tools/i76splash.c`, docs/DECOMP.md "SPLASH.EXE"): its fiery start
+screen, buttons that flare up while held, the looping music, all read from your game folder (the CD's `SP256` folder,
+`MUSIC.WAV`, `AVI`, `SPLASH.EXE`'s own resources). As on the CD: **PLAY**, then **FULL SCREEN** or **WINDOW**, starts
+the game (on its main menu) full screen or in a window - the launcher waits hidden and closes with the game. **MORE**
+shows the rest: **PREVIEWS** plays the CD's three trailers (Dark Reign, A-10 Cuba, Heavy Gear; a click or Space stops
+one), **ABOUT ACTIVISION** shows 1997's support numbers, **ACTIVISION WEBPAGE** opens the browser, **I'76 HELP** opens
+the CD's `README.TXT` (the WinHelp file the original opened cannot be shown today). **INSTALL**, **UNINSTALL**,
+**ELECTRONIC REGISTRATION** and the other games' **DEMO**s are there as on the CD but only say why the port does not run
+them (it installs nothing; the registration service and the Windows 95 demos are gone). **EXIT** quits.
+
+Under PLAY, small and apart from the original's art, **PORT SETTINGS** is the port's own: the game folder (change it),
+whether a music folder was found, whole-multiple scaling, the cutscenes' look and shape (the game's `I76PORT.CFG`,
+below) and whether the launcher itself is full screen. Like the original it fills the screen (black around the
+picture); Alt+Enter (Cmd+F on macOS) puts it in a window. If it finds no game folder (where the game looks, or the one
+chosen last time), it asks for one with a folder chooser and remembers it (`launcher_game_folder=` in the per-user
+`I76PORT.CFG`: `%APPDATA%\I76Port`, `~/Library/Application Support/I76Port`, `~/.local/share/i76port`).
+
+    i76splash [I76-game] [-windowed | -fullscreen]
+
+### The window
+
+The game's 640 x 480 picture keeps its 4:3 shape in any window, with black bars beside or above it. `-integer`
+scales it by whole multiples only (sharp, larger bars), `-smooth` any size. The window's size, place and full-screen
+state are kept in `I76PORT.CFG`, a small text file beside `I76PLYR.DEF` (see "Bookmarks and options"), and come back
+next time; delete it for the defaults (a 4:3 window 85 % as tall as the screen, centred). Its lines: `window=WxH`,
+`position=X,Y`, `fullscreen=0/1`, `integer_scale=0/1`, and the cutscene looks' `videos=` / `video_fit=` (below). Full screen uses the desktop's own resolution. On a Retina
+Mac the picture is scaled to the screen's real pixels. While the window is not in front, a mission waits (as the
+original did when switched away from) with its sound held; the mouse pointer is hidden over a mission.
+
+### Cutscene looks
+
+The cutscenes (the intro, the scripts' own movies and the end movies) can be shown in a different look and shape - a
+port presentation option, not the original game's behaviour, brought over from the MechWarrior 2 port (FMV ORIGINAL
+etc. there). While a cutscene plays, **V** steps the look and **F** the shape (the choice is named on the picture
+for two seconds and kept); or in `I76PORT.CFG`, or on the command line as `-videos=...` / `-video_fit=...`:
+
+- `videos=original|smooth|scanlines|crt|crt_curved` - **FMV ORIGINAL** (the default) is the movie as the port has
+  always shown it. **SMOOTH** filters the picture (Mitchell-Netravali). **SCANLINES** draws each of the movie's 480
+  lines as a narrow beam with dark gaps between. **CRT** adds a glow and an aperture grille (brighter lines bloom
+  wider). **CURVED CRT** bends the picture like a tube's face, with soft black edges.
+- `video_fit=4:3|fill|stretch` - **FMV 4:3** (the default) shows the whole picture at 4:3 with black bars; **FILL**
+  keeps 4:3 and fills the window, cropping the picture's top and bottom (or sides); **STRETCH** fills the window and
+  stretches the picture.
+
+The looks other than ORIGINAL are drawn at the window's real pixel size (Retina / 4K included), so the scanlines and
+the grille are sharp; the work is shared over the processor's cores, and if a slow computer can't keep up the picture
+is drawn smaller for the rest of that movie and scaled up. A window smaller than the movie's 640 x 480 pixels shows
+the plain picture. Why keys and not an OPTIONS entry: the original's OPTIONS / Graphic Detail pages are its own order
+pads with its own rows, and the original ignores every key but Esc and Pause during a cutscene, so V and F take
+nothing away from it.
 
 ### macOS: the app is not signed
 
@@ -312,10 +382,13 @@ port's .cmp is its own (an original game's bookmarks are listed but cannot be lo
     src/ai_combat  the drivers' fighting        src/ground bridges, ramps, overpasses
     src/combat  damage and weapons              src/proj   rockets, mortars, flames, droppers
     src/wreck   cars' insides, deaths, wrecks   src/sfx    placed sounds
-    src/vsnd    tyres, horns, starter sounds    src/music  the CD music from a folder of WAVs
+    src/vsnd    tyres, horns, starter sounds    src/music  the CD music from a folder of rips (musicdec: FLAC/MP3/OGG)
     src/hud     dashboard, radar, notepad, map  src/route  roads and bridge links for the drivers' routes
     src/fnt     bitmap fonts                    src/smk    Smacker decoder (shared with MW2-Port)
+    src/vidfx   cutscene looks (from MW2-Port)  tools/i76movie  the cutscene looks and fits on the screen
     tools/      i76 (game), i76sim (headless), i76view, i76shot, i76tool
+    tools/i76splash  the launcher (the CD's SPLASH.EXE)  tools/i76avi  its previews' AVI / Cinepak decoder
+    third_party/  miniaudio and stb_vorbis, unmodified (the music's decoders; THIRD_PARTY.md)
     docs/DECOMP.md   what has been read out of I76.EXE, by address
 
 Each header documents its file format and names the `I76.EXE` function it was read from.
@@ -323,5 +396,5 @@ Each header documents its file format and names the `I76.EXE` function it was re
 ## Licences
 
 The port's own source is GPL-2.0-or-later (LICENSE), as the MechWarrior 2 port. The release builds include SDL3
-(zlib licence; THIRD_PARTY.md). Interstate '76 is a trademark of Activision; this project is not affiliated with or
+(zlib licence), and miniaudio and stb_vorbis (public domain; THIRD_PARTY.md) are built in. Interstate '76 is a trademark of Activision; this project is not affiliated with or
 endorsed by Activision, and none of the game's data is included - you need your own copy of the game.

@@ -11,7 +11,7 @@
 #include "special.h"
 
 static long yes_count[8];
-int aia_radars;
+int aia_radars = 1;   /* aiclear2: on, as the original runs it (i76sim -noradars turns it off) */
 
 long aia_yes(int family) { return family >= 0 && family < 8 ? yes_count[family] : 0; }
 
@@ -104,12 +104,13 @@ int aia_flame(game *g, int ei, int ti, const combat_gun *gun)
 
 void aia_radar_tick(game *g)
 {
-    /* 0x420170 for every car with a radar but the player's (no player: nothing) */
+    /* 0x420170 for every car with a radar (a class-34 part: game_entity.has_radar) but the player's (no player: nothing) */
     if (g->player < 0 || !aia_radars) return;
     int jam = special_jammed(g, g->player);
     for (int i = 0; i < g->nent; i++) {
         const game_entity *e = &g->ent[i];
         if (i == g->player || !e->has_car) continue;
+        if (!e->has_radar) { proj_set_radar_target(g, i, -1); continue; }   /* aiclear2: no radar entity: 0x421ba0 -> 0 */
         int target = -1;
         if (e->def->cls == 8) {
             if (!e->dead && !jam) target = g->player;

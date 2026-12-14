@@ -39,9 +39,10 @@ int aia_guided(game *g, int ei, int ti, float skill_d, const combat_gun *gun);  
 int aia_flame(game *g, int ei, int ti, const combat_gun *gun);                   /* 0x414288 */
 /* 0x4223e0: the target's bounding-sphere centre in the world (0x424130's point) */
 void aia_centre(const game *g, int ti, float out[3]);
-/* once a frame (after the player's radar, before the weapons): 0x420170 for every car but the player's - HELD BACK:
- * it runs only while aia_radars is set (i76sim -radars). With it the computer's turrets track their targets (turret.c
- * turns any car's turret toward its radar target) and most of the scripts/ runs lose; see docs/DECOMP.md */
+/* once a frame (after the player's radar, before the weapons): 0x420170 for every car but the player's.
+ * aiclear2: it runs as the original's does - aia_radars is set from the start (i76sim -noradars clears it, for the
+ * harness only). The computer's turrets track their targets (turret.c turns any car's turret toward its radar
+ * target) and their radar missiles home; see docs/DECOMP.md */
 extern int aia_radars;
 void aia_radar_tick(game *g);
 /* for the harness: trigger pulls the aim tests of this file have said yes to, by family (3 mortar, 4 guided, 5 flame) */

@@ -2,8 +2,11 @@
 #include "shell.h"
 
 #include "bookmark.h"
+#include "ctlcfg.h"   /* igmenu: Control Configuration */
+#include "input.h"
 #include "bwd2.h"
 #include "defs.h"
+#include "vsf.h"      /* carry: vehscn.vsf */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -195,6 +198,8 @@ typedef struct {
     int  where;    /* +0x10: 1 in the car, 2 in the van, 3 in repair, 4 field salvage */
     int  cond, full;
     int  slot;     /* the port's: a wheel's place (0 - 5: FR FL MR ML BR BL), a weapon's WEPN or a special's SPEC chunk */
+    char code[16]; /* carry: the catalogue record's +0x3b - the file or row it stands for ("eng01", "gmlight.gdf") */
+    int  seq;      /* fidshell: when it went into repair - the repair order 0x1005c904 keeps them in that order */
 } trip_part;
 
 struct shell {
@@ -273,6 +278,32 @@ struct shell {
     int      pg_w[64], pg_h[64], pg_dw[64], pg_dh[64];
     uint8_t *font68;
     size_t   font68len;
+    /* igmenu: Control Configuration (state 7) - the page's lines, the "Press any key or button..." wait, the presses
+     * reported since the last frame (shell_control) and whether a joystick is there */
+    ctlcfg  *cc;
+    int      cc_capture, ev_kind[8], ev_ch[8], nev, joystick;
+    /* carry: the car's state between missions (vsf.h) - armour 0x1008ba68 and chassis 0x1008ba50, the add-on bytes
+     * (0x101099f4); the van and repair order kept over a mission (user.rpr: 0x1001c7a0 / 0x1001cc10); the form's
+     * pickers (0x1000d6d0 parts, 0x1000e7d0 repairs) and the repair order's scroll place (0x1006b0f8) */
+    int32_t  armour[4], chassis[4];
+    uint8_t  spec_b[3];
+    trip_part van[64];
+    int      nvan;
+    int      pick, pick_frame, pick_box, pick_line, pick_x, pick_y, pick_w, pick_h;
+    int      rep_was[64];            /* the repair popup's +0x18: where a part was before it was clicked */
+    uint8_t *choice;                 /* carry: DATABASE 64, the cars before mission 17 (0x10066c18) */
+    size_t   choicelen;
+    /* fidshell: the form's weapons box from the car's hardpoints (0x10006c20: Fwd / Top / Rear lines, their mounts
+     * 0x1006b2a8, the droppers), the REPAIR TIME shapes (DATABASE 63, 0x1005fb50), the repair order's scroll places
+     * (0x1006b0f8 and its scroll record 0x1005ca10 +0), the scrolled pickers (0x1000f5e0: the screen kept at opening,
+     * 0x1006c2e0; the tires' and weapons' scroll places 0x1006b120 / 0x1006b1f8) */
+    int      nwl, ndl, wl_mount[8], dl_mount[8], hp_type[16];
+    char     wl_label[8][24], dl_label[8][24];
+    uint8_t *rtime;
+    size_t   rtimelen;
+    int      ro_scroll, ro_rec, seq_next;
+    int      ls_kind, ls_line, ls_items[64], ls_n, ls_scroll, tire_scroll, weap_scroll;
+    uint8_t  ls_save[SHELL_W * SHELL_H];
 };
 
 static int load_car(shell *s, const char *name);   /* shell2: the T.R.I.P.'s car */
@@ -280,6 +311,7 @@ static void write_car(shell *s);
 /* shell3 */
 static void options_open(shell *s);
 static void graphic_detail_open(shell *s);   /* detail */
+static void cc_open(shell *s);               /* igmenu */
 static void audio_open(shell *s);
 static void load_bm_open(shell *s, int from_menu);
 static void save_bm_open(shell *s, int back);
@@ -289,6 +321,31 @@ static void dlg_draw(shell *s);
 static void trip4_write(shell *s);
 static int  trip4_read(shell *s);
 static void standings_open(shell *s);
+/* carry */
+static void vsf_read_shell(shell *s);
+static void vsf_write_shell(shell *s);
+static void van_keep(shell *s);
+static void van_add(shell *s);
+static void car_rows(shell *s);
+static void parts_picker(shell *s, int line);
+static void repair_picker(shell *s);
+static int  pick_frame(shell *s);
+static void repair_order_draw(shell *s);
+static int  repair_order(const shell *s, int out[64]);   /* fidshell */
+static void form_hardpoints(shell *s);
+static void weapons_draw(shell *s);
+static int  ls_frame(shell *s);
+static int  specials_frame(shell *s);
+static int  repair_order_press(shell *s);
+static int  form_press(shell *s, int box);
+static int  turret_note(shell *s);
+static void ls_open(shell *s, int kind, int line);
+static int  wbox_y1(const shell *s);
+static int  dbox_y1(const shell *s);
+static int  car_parts(shell *s);
+static void bar_at(shell *s, const trip_part *p, int x, int y);
+static void car_choice(shell *s);
+static int  car_choice_frame(shell *s);
 
 uint8_t *shell_db_entry(const shell *s, int id, int unpack, size_t *len)
 {
@@ -511,6 +568,9 @@ static void new_trip(shell *s, int training)
     /* the EXE table's +0x14 loads the car into the car record, 0x1001d6a0 writes it as addon\vehscn.vcf and the
      * block's +0x29 names it (shell2) */
     load_car(s, training ? "vppa01.vcf" : "vppt01.vcf");
+    s->nvan = 0;          /* carry: a new van */
+    car_parts(s);         /* carry: vehscn.vsf of the new car (0x100017b0 -> 0x10020070) */
+    vsf_write_shell(s);
     write_car(s);
     free(s->trip4);
     s->trip4 = NULL;
@@ -692,16 +752,30 @@ static const char *const special_name[10] = {   /* I76.EXE 0x4eac44 */
     "Heated Seats", "Cup Holders"
 };
 
-static void add_part(shell *s, const char *name, int type, int slot)
+/* fidshell: a weapon's catalogue type (I76.EXE 0x489930, from the GDFC's family +0x10 and index +0x14): family 1 (hand
+ * guns) 9, 6 (droppers) 8, 2 - 5 7 with +0x22 = 11 (a turret) when the index is 10 or more; another family is the
+ * original's error exit ("0x4eace0", 0x495dd0(0)) - the port keeps 7 */
+static void gdf_kind(const gdf_def *g, int *type, int *turret)
+{
+    *turret = 0;
+    if (g->family == 1) *type = 9;
+    else if (g->family == 6) *type = 8;
+    else { *type = 7; *turret = g->family >= 2 && g->family <= 5 && g->index >= 10; }
+}
+
+static void add_part(shell *s, const char *name, int type, int slot, const char *code, int full)
 {
     if (s->npart >= 64) return;
     trip_part *p = &s->part[s->npart++];
     p->slot = slot;
     snprintf(p->name, sizeof p->name, "%s", name);
+    snprintf(p->code, sizeof p->code, "%s", code);
     p->type = type;
     p->where = 1;     /* 0x100206a0: +0x10 = 1, in the car */
-    p->cond = p->full = 1;   /* no vehscn.vsf from the port's game: every part as new (ASSUMPTIONS.md) */
+    p->seq = 0;
+    p->cond = p->full = full;   /* carry: the catalogue's +0x4c; 0x10020fb0 puts vehscn.vsf's conditions in */
 }
+static int chunk_u32(const uint8_t *d, size_t n, const char *tag, size_t off, int dflt);
 
 static int car_parts(shell *s)
 {
@@ -713,68 +787,141 @@ static int car_parts(shell *s)
     cdf_def c;
     int cdf = d && !cdf_load(d, n, &c);
     free(d);
-    add_part(s, cdf && v.engine < (uint32_t)c.nengine ? c.engine[v.engine].name : "", 2, 0);
-    add_part(s, cdf && v.suspension < (uint32_t)c.nsuspension ? c.suspension[v.suspension].name : "", 3, 0);
-    add_part(s, cdf && v.brakes < (uint32_t)c.nbrakes ? c.brakes[v.brakes].name : "", 4, 0);
+    char code[16];
+    /* carry: each part with its catalogue code (+0x3b: 0x489400 / 0x4896b0 / 0x489560 "eng" / "sus" / "bra" and the
+     * row + 1, a wheel's or weapon's file, "spc" and the add-on's number) and full condition (+0x4c: the row's
+     * first word, WDFC +0x28, GDFC +0x30; 0 for add-ons, 0x489c40 sets none) */
+    snprintf(code, sizeof code, "eng%02u", v.engine + 1u);
+    add_part(s, cdf && v.engine < (uint32_t)c.nengine ? c.engine[v.engine].name : "", 2, 0, code,
+             cdf && v.engine < (uint32_t)c.nengine ? (int)c.engine[v.engine].w0 : 0);
+    snprintf(code, sizeof code, "sus%02u", v.suspension + 1u);
+    add_part(s, cdf && v.suspension < (uint32_t)c.nsuspension ? c.suspension[v.suspension].name : "", 3, 0, code,
+             cdf && v.suspension < (uint32_t)c.nsuspension ? (int)c.suspension[v.suspension].w0 : 0);
+    snprintf(code, sizeof code, "bra%02u", v.brakes + 1u);
+    add_part(s, cdf && v.brakes < (uint32_t)c.nbrakes ? c.brakes[v.brakes].name : "", 4, 0, code,
+             cdf && v.brakes < (uint32_t)c.nbrakes ? (int)c.brakes[v.brakes].w0 : 0);
     for (int k = 0; k < 3; k++) {
         if (!v.wdf[k][0] || !strcmp(v.wdf[k], "null")) continue;
         wdf_def w;
         memset(&w, 0, sizeof w);
         d = i76fs_read(s->fs, v.wdf[k], &n);
-        int ok = d && !wdf_load(d, n, &w);
+        int ok = d && !wdf_load(d, n, &w), full = chunk_u32(d, n, "WDFC", 0x28, 0);
         free(d);
-        add_part(s, ok ? w.name : v.wdf[k], 5, k * 2);       /* "WHL FR" / "WHL MR" / "WHL BR" */
-        add_part(s, ok ? w.name : v.wdf[k], 5, k * 2 + 1);   /* "WHL FL" / "WHL ML" / "WHL BL" */
+        add_part(s, ok ? w.name : v.wdf[k], 5, k * 2, v.wdf[k], full);       /* "WHL FR" / "WHL MR" / "WHL BR" */
+        add_part(s, ok ? w.name : v.wdf[k], 5, k * 2 + 1, v.wdf[k], full);   /* "WHL FL" / "WHL ML" / "WHL BL" */
         if (ok) wdf_free(&w);
     }
     for (int k = 0; k < v.nweapon; k++) {
         gdf_def g;
         d = i76fs_read(s->fs, v.weapon[k].gdf, &n);
-        int ok = d && !gdf_load(d, n, &g);
+        int ok = d && !gdf_load(d, n, &g), full = chunk_u32(d, n, "GDFC", 0x30, 0), type = 7, turret = 0;
         free(d);
-        add_part(s, ok ? g.name : v.weapon[k].gdf, 7, k);
+        if (ok) gdf_kind(&g, &type, &turret);   /* fidshell: the catalogue's type (0x489930) */
+        (void)turret;
+        add_part(s, ok ? g.name : v.weapon[k].gdf, type, (int)v.weapon[k].mount, v.weapon[k].gdf, full);   /* fidshell: slot = the mount */
     }
     bwd2_chunk ch[64];
     int nch = bwd2_chunks(s->car, s->carlen, ch, 64);
     for (int i = 0, j = 0; i < nch; i++)
         if (!strcmp(ch[i].tag, "SPEC") && ch[i].size >= 4) {
             uint32_t k = bwd2_u32(ch[i].data);
-            if (k > 0 && k < 10) add_part(s, special_name[k], 13, j);
+            snprintf(code, sizeof code, "spc%02u", k);
+            if (k > 0 && k < 10) add_part(s, special_name[k], 13, j, code, 0);
             j++;
         }
+    /* 0x100206a0: the record's armour (+0x7fc) and chassis (+0x80c) into 0x1008ba68 / 0x1008ba50 */
+    for (int k = 0; k < 4; k++) { s->armour[k] = (int32_t)v.armour[k]; s->chassis[k] = (int32_t)v.chassis[k]; }
     return 0;
 }
 
 /* the car file the shell writes for the game: 0x1001d6a0 "addon\vehscn.vcf" (through the EXE table's +0x20 / +8),
  * and the hand-over block's +0x29 = "vehscn.vcf" (0x58d849, which 0x401000 copies to 0x58dcd0 for 0x485030) */
-static int part_in_car(const shell *s, int type, int slot)
-{
-    for (int i = 0; i < s->npart; i++)
-        if (s->part[i].type == type && s->part[i].slot == slot) return s->part[i].where == 1;
-    return 1;
-}
-
+static void wr32le(uint8_t *p, uint32_t v);
+static int form_parts(const shell *s, int box0[7], int spec[3]);
 static void write_car(shell *s)
 {
     /* no car read (a "vppt%2.2d.vcf" the CD does not have - the developers' list past mission 17): the port hands over
      * none and the mission's own car is played (ASSUMPTIONS.md) */
     if (!s->car) { s->vehicle[0] = 0; return; }
-    /* the .VCF as read, less the weapons (WEPN) and specials (SPEC) moved out of the car - 0x1001d6a0 writes the
-     * weapons and specials of the car's lists; the engine, suspension, brakes and wheels the form's DONE insists on
-     * (0x10007d70) */
-    uint8_t *out = malloc(s->carlen);
-    if (!out) { s->vehicle[0] = 0; return; }
-    size_t o = 0;
+    /* the .VCF as read with its weapons (WEPN) and specials (SPEC) made again from the form's lines - 0x1001d6a0 writes
+     * the weapons and specials of the car's lists. fidshell: each weapon in the car {its mount, its .GDF} in the order
+     * of the mounts, each special on the SPCL. lines 0 - 2 {its number}; a chunk the car had is copied as it was when
+     * the same part is still there. The SPEC chunks go where the first one was (else before the first EXIT), the WEPN
+     * chunks where the first one was (else before the last EXIT); the front and back wheel sets' .WDF names into
+     * VCFC +54 / +80 from the FR and RR tires (DONE has made each pair the same, 0x10007d70) */
     bwd2_chunk ch[64];
     int nch = bwd2_chunks(s->car, s->carlen, ch, 64);
+    uint8_t *out = malloc(s->carlen + 64 * 40);
+    if (!out) { s->vehicle[0] = 0; return; }
+    size_t o = 0;
     if (nch < 0 || nch > 64) { memcpy(out, s->car, s->carlen); o = s->carlen; }
-    else
-        for (int i = 0, w = 0, sp = 0; i < nch; i++) {
-            int keep = 1;
-            if (!strcmp(ch[i].tag, "WEPN")) keep = part_in_car(s, 7, w++);
-            else if (!strcmp(ch[i].tag, "SPEC")) keep = part_in_car(s, 13, sp++);
-            if (keep) { memcpy(out + o, ch[i].data - 8, ch[i].size + 8); o += ch[i].size + 8; }
+    else {
+        int first_spec = -1, first_wepn = -1, nexit = 0, last_exit = -1, first_exit = -1;
+        for (int i = 0; i < nch; i++) {
+            if (!strcmp(ch[i].tag, "SPEC") && first_spec < 0) first_spec = i;
+            if (!strcmp(ch[i].tag, "WEPN") && first_wepn < 0) first_wepn = i;
+            if (!strcmp(ch[i].tag, "EXIT")) { if (first_exit < 0) first_exit = i; last_exit = i; nexit++; }
         }
+        int spec_at = first_spec >= 0 ? first_spec : first_exit, wepn_at = first_wepn >= 0 ? first_wepn : last_exit;
+        if (spec_at < 0) spec_at = nch;
+        if (wepn_at < 0) wepn_at = nch;
+        for (int i = 0; i <= nch; i++) {
+            if (i == spec_at) {
+                int box0[7], spec[3];
+                form_parts(s, box0, spec);
+                for (int k = 0; k < 3; k++) {
+                    if (spec[k] < 0) continue;
+                    uint32_t num = (uint32_t)atoi(s->part[spec[k]].code + 3);
+                    memcpy(out + o, "SPEC", 4);
+                    wr32le(out + o + 4, 12);
+                    wr32le(out + o + 8, num);
+                    o += 12;
+                }
+            }
+            if (i == wepn_at) {
+                for (int m = 0; m < 64; m++)
+                    for (int p = 0; p < s->npart; p++) {
+                        const trip_part *q = &s->part[p];
+                        if (q->where != 1 || q->type < 6 || q->type > 11 || q->slot != m) continue;
+                        int kept = 0;
+                        for (int j = 0; j < nch && !kept; j++)
+                            if (!strcmp(ch[j].tag, "WEPN") && ch[j].size >= 17 && bwd2_u32(ch[j].data) == (uint32_t)m) {
+                                char g[14];
+                                bwd2_name(g, ch[j].data + 4, 13);
+                                if (!strcmp(g, q->code)) { memcpy(out + o, ch[j].data - 8, ch[j].size + 8); o += ch[j].size + 8; kept = 1; }
+                            }
+                        if (!kept) {
+                            memcpy(out + o, "WEPN", 4);
+                            wr32le(out + o + 4, 25);
+                            wr32le(out + o + 8, (uint32_t)m);
+                            memset(out + o + 12, 0, 13);
+                            memcpy(out + o + 12, q->code, strlen(q->code) < 12 ? strlen(q->code) : 12);
+                            o += 25;
+                        }
+                        break;
+                    }
+            }
+            if (i == nch) break;
+            if (!strcmp(ch[i].tag, "WEPN") || !strcmp(ch[i].tag, "SPEC")) continue;
+            memcpy(out + o, ch[i].data - 8, ch[i].size + 8);
+            if (!strcmp(ch[i].tag, "VCFC") && ch[i].size >= 93) {
+                int box0[7], spec[3];
+                form_parts(s, box0, spec);
+                for (int k = 0; k < 2; k++) {
+                    int pi = box0[k ? 5 : 3];
+                    uint8_t *at = out + o + 8 + 54 + (k ? 2 : 0) * 13;
+                    char cur[14];
+                    bwd2_name(cur, at, 13);
+                    if (pi >= 0 && strcmp(cur, s->part[pi].code)) {
+                        memset(at, 0, 13);
+                        memcpy(at, s->part[pi].code, strlen(s->part[pi].code) < 12 ? strlen(s->part[pi].code) : 12);
+                    }
+                }
+            }
+            o += ch[i].size + 8;
+        }
+        (void)nexit;
+    }
     /* the written file is the car from now on (0xc01e reads vehscn.vcf back, the EXE table's +0x14) */
     free(s->car);
     s->car = out;
@@ -1055,22 +1202,25 @@ static const short repair_hot[12][4] = {
  * y0 + 4 + line) in font 71 with the arrow (0x10010f10: DATABASE 36 frame 14 at (0xfe, y0 + 1 + line)), and their
  * parts (0x10006320: the place cleared, each part's condition bar and name at (x0 + 1, y0 + 2 + line) in font 69) -
  * the engine, suspension, brakes and the front and back wheels; the specials. Then the vehicle's name (VDFC's, the car
- * record's +0x14) at (0x52, 0x11) as 0x100043d0's case 8 draws it. Not rebuilt: the weapons' box (its labels come
- * from the car's hardpoints, 0x10006c20), the armour box, the repair order, the weights and the picture of the car */
+ * record's +0x14) at (0x52, 0x11) as 0x100043d0's case 8 draws it; (fidshell) the weapons' and droppers' boxes and the
+ * repair order. Not rebuilt: the armour box (0x1001eec0), the weight (0x100065e0) and the picture of the car (0x100114d0) */
 /* the form's PARTS list (0x1005c900): engine, suspension, brakes and the wheels FR, FL, RR, RL of the car (where 1);
  * the specials' (0x1005c910). -1: none */
 static int form_parts(const shell *s, int box0[7], int spec[3])
 {
     int ns = 0;
     for (int k = 0; k < 7; k++) box0[k] = -1;
+    for (int k = 0; k < 3; k++) spec[k] = -1;
     for (int i = 0; i < s->npart; i++) {
         const trip_part *p = &s->part[i];
         if (p->where != 1) continue;
         if (p->type == 2 && box0[0] < 0) box0[0] = i;
         else if (p->type == 3 && box0[1] < 0) box0[1] = i;
         else if ((p->type == 4 || p->type == 1) && box0[2] < 0) box0[2] = i;
-        else if (p->type == 5 && (p->slot < 2 || p->slot > 3)) box0[3 + (p->slot < 2 ? p->slot : p->slot - 2)] = i;
-        else if ((p->type == 12 || p->type == 13) && ns < 3) spec[ns++] = i;
+        else if (p->type == 5 && p->slot >= 0 && (p->slot < 2 || p->slot > 3)) box0[3 + (p->slot < 2 ? p->slot : p->slot - 2)] = i;
+        /* fidshell: a special's line is its slot (the SPECIALS list's first three in the car, 0x10037910; the picker
+         * 0x1000f0b0 puts one on a line) */
+        else if ((p->type == 12 || p->type == 13) && p->slot >= 0 && p->slot < 3 && spec[p->slot] < 0) { spec[p->slot] = i; ns++; }
     }
     return ns;
 }
@@ -1079,18 +1229,21 @@ static void repair_draw(shell *s)
 {
     static const char *const parts_l[7] = { "Engine", "Suspension", "Brakes", "Tire FR", "Tire FL", "Tire RR", "Tire RL" };
     static const char *const spcl_l[3] = { "Special 1", "Special 2", "Special 3" };
-    int lh = line_h(s), box0[7], spec[3], ns = form_parts(s, box0, spec);
+    int lh = line_h(s), box0[7], spec[3];
+    form_parts(s, box0, spec);
     restore(s, 106, 39, 263 - 106 - 0xe, 156 - 39 + 1);
     restore(s, 106, 274, 263 - 106 - 0xe, 323 - 274 + 1);
     for (int k = 0; k < 7; k++) {
         text_in(s, s->font71, s->font71len, 106 - 0x4b, 39 + 1 + 3 + k * lh, parts_l[k]);
         shp_draw(s->pix, s->dlg, s->dlglen, 0xe, 0xfe, 39 + 1 + k * lh);
+        if (box0[k] >= 0) bar_at(s, &s->part[box0[k]], 107, 39 + 2 + k * lh);   /* carry: 0x10006320's bars */
         if (box0[k] >= 0) text(s, 107, 39 + 2 + k * lh, s->part[box0[k]].name);
     }
     for (int k = 0; k < 3; k++) {
         text_in(s, s->font71, s->font71len, 106 - 0x4b, 274 + 1 + 3 + k * lh, spcl_l[k]);
         shp_draw(s->pix, s->dlg, s->dlglen, 0xe, 0xfe, 274 + 1 + k * lh);
-        if (k < ns) text(s, 107, 274 + 2 + k * lh, s->part[spec[k]].name);
+        if (spec[k] >= 0) bar_at(s, &s->part[spec[k]], 107, 274 + 2 + k * lh);   /* carry */
+        if (spec[k] >= 0) text(s, 107, 274 + 2 + k * lh, s->part[spec[k]].name);
     }
     vcf_def v;
     if (s->car && !vcf_load(s->car, s->carlen, &v)) {
@@ -1100,6 +1253,8 @@ static void repair_draw(shell *s)
         if (d && !vdf_load(d, n, &vd)) { text(s, 0x52, 0x11, vd.name); vdf_free(&vd); }
         free(d);
     }
+    weapons_draw(s);        /* fidshell: 0x10006110, 0x10006320, 0x100063e0 */
+    repair_order_draw(s);   /* carry: 0x100064a0 */
 }
 
 static void repair_form(shell *s)
@@ -1108,26 +1263,48 @@ static void repair_form(shell *s)
     s->focus = -1;
     s->key_ptr = 0;
     if (load_picture(s, 1)) snprintf(s->note, sizeof s->note, "DATABASE.MW2: entry 1 does not load");
+    if (!s->rtime) s->rtime = shell_db_entry(s, 63, 0, &s->rtimelen);   /* fidshell: 0x10010fe0's 0x1005fb50 */
+    s->ls_kind = 0;
+    form_hardpoints(s);                                                 /* fidshell: 0x10005ca0 -> 0x10006c20 */
     repair_draw(s);
 }
 
 /* 0x100043d0 with 0xc004 (the T.R.I.P.'s buttons) */
 static int repair_frame(shell *s)
 {
+    if (s->ls_kind) return ls_frame(s);          /* fidshell: the scrolled pickers (0x1000dc30) */
+    if (s->pick == 3) return specials_frame(s);  /* fidshell: 0x1000f0b0 */
+    if (s->pick) return pick_frame(s);   /* carry: the pickers' own loop (0x1000d4c0, 0x1000da90) */
     if (s->state != 1) return SHELL_RUN;
     int hit = -1;
-    for (int b = 0; b < 12 && hit < 0; b++)
-        if (b != 10 && repair_hot[b][0] < s->mx && s->mx < repair_hot[b][1] && repair_hot[b][2] < s->my && s->my < repair_hot[b][3]) hit = b;
+    /* the hot list 0x1005c9c0 (0x10034cc0: the first record with x0 < x < x1, y0 < y < y1): records 0 - 9 and SAVE
+     * BOOKMARK 11, less the vehicle's name 8 in a T.R.I.P. (0x10005d52); fidshell: the weapons box's y1 and the
+     * droppers' box as 0x10005ca0 makes them */
+    for (int b = 0; b < 12 && hit < 0; b++) {
+        int y0 = repair_hot[b][2], y1 = repair_hot[b][3];
+        if (b == 1) y1 = wbox_y1(s);
+        if (b == 2) { y0 = wbox_y1(s); y1 = dbox_y1(s); }
+        if (b != 10 && b != 8 && repair_hot[b][0] < s->mx && s->mx < repair_hot[b][1] && y0 < s->my && s->my < y1) hit = b;
+    }
     switch (hit) {
     case 7: salvage_screen(s); return SHELL_RUN;   /* FIELD SALVAGE: 0x10018840, 0xc017 */
     case 11: save_bm_open(s, 1); return SHELL_RUN;   /* 0x10005a29: 0x1005c7b8 = 1, state 1 (shell3) */
     case 9: break;
     case -1: return SHELL_RUN;
+    case 0:   /* carry: 0x1000eb00 - right of x1 - 12, the line's picker */
+        if (s->mx > repair_hot[0][1] - 12) parts_picker(s, (s->my - repair_hot[0][2]) / line_h(s));
+        return SHELL_RUN;
+    case 4:   /* carry: SELECT REPAIRS (481 < x < 605, 240 < y < 259: 0x1000e7d0); fidshell: the list's own presses (0x10007040) */
+        if (481 < s->mx && s->mx < 605 && 240 < s->my && s->my < 259) repair_picker(s);
+        else if (repair_order_press(s)) repair_order_draw(s);
+        return SHELL_RUN;
+    case 1: case 2: case 3: form_press(s, hit); return SHELL_RUN;   /* fidshell: 0x100043d0's cases 1 - 3 */
+    case 6: return SHELL_RUN;                                         /* case 6: nothing (0x10005a38) */
     default: snprintf(s->note, sizeof s->note, "the build and repair form's fields (0x100043d0) are not in the port yet"); return SHELL_RUN;
     }
     /* DONE: 0x10007d70 - an engine (else the note "CAN'T GET VERY FAR WITHOUT AN ENGINE", frame 21), a suspension
      * (22), brakes (23), both front wheels and both back ones ("LESS THAN FOUR WHEELS IS BAD", 24), each pair the same
-     * ("GOTTA HAVE THE SAME SIZE WHEEL ON AN AXLE", 27); its turret checks (26, 28) are not rebuilt. Then after
+     * ("GOTTA HAVE THE SAME SIZE WHEEL ON AN AXLE", 27); its turret checks (26, 28: fidshell, turret_note). Then after
      * mission 1 "Groove, anything still in 'Field Salvage' gotta be left behind. You okay with that?" (0x10005b10) */
     int box0[7], spec[3], f = 0;
     form_parts(s, box0, spec);
@@ -1138,6 +1315,7 @@ static int repair_frame(shell *s)
     else if (strcmp(s->part[box0[3]].name, s->part[box0[4]].name)) f = 0x1b;
     else if (box0[5] < 0 || box0[6] < 0) f = 0x18;
     else if (strcmp(s->part[box0[5]].name, s->part[box0[6]].name)) f = 0x1b;
+    if (!f) f = turret_note(s);   /* fidshell: 26 / 28 */
     if (f) { note_box(s, MODAL_FORM_NOTE, f); return SHELL_RUN; }
     if (s->trip == 1 && !s->from_bm) {   /* (0x1008e9f4: not after a bookmark) */
         static const char *const l[3] = { "Groove, anything still in 'Field", "Salvage' gotta be left behind. You", "okay with that?" };
@@ -1152,6 +1330,9 @@ static int repair_frame(shell *s)
  * written (0x1001d6a0 / 0x1001de30), the block's car = "vehscn.vcf", 0xc010: the launch */
 static int trip_launch(shell *s)
 {
+    car_rows(s);          /* carry: the installed engine, suspension and brakes into the .VCF */
+    vsf_write_shell(s);   /* carry: addon\vehscn.vsf (0x1001de30) */
+    van_keep(s);          /* carry: user.rpr (0x1001c7a0) */
     write_car(s);
     if (s->trip == 3) {
         free(s->trip4);
@@ -1186,8 +1367,9 @@ static int notice_frame(shell *s)
     if (s->salvage_off || s->trip != 12) {
         char name[32];
         snprintf(name, sizeof name, "vppt%02d.vcf", s->trip + (s->outcome == SHELL_WON));
-        load_car(s, name);
-    }
+        if (!load_car(s, name)) car_parts(s);   /* carry: its parts as new (the catalogue's full conditions) */
+    } else van_keep(s);                         /* carry: after mission 12, user.rpr from the lists */
+    vsf_write_shell(s);                         /* carry: addon\vehscn.vsf */
     write_car(s);
     s->built = 0;
     plyr_write(s);                                     /* shell3: 0x10034460 -> 0x10039f30 */
@@ -1212,14 +1394,751 @@ static int between_missions(shell *s)
     s->built = 0;
     s->touched = 0;
     car_parts(s);
-    if (next == 17) {
-        snprintf(s->note, sizeof s->note, "the car choice before mission 17 (0xc00d, 0x100337c0) is not in the port: on with the car as it is");
-        write_car(s);
-        return launch(s);
-    }
+    if (next == 17) { car_choice(s); return SHELL_RUN; }   /* carry: 0xc00d (0x100337c0) */
     if (s->salvage_off || next == 13) { notice_screen(s); return SHELL_RUN; }
+    vsf_read_shell(s);   /* carry: the table's +0x18 (vehscn.vsf) and 0x10020fb0 */
+    van_add(s);          /* carry: user.rpr (0x1001cc10 from 0x10036100) */
     salvage_screen(s);
     return SHELL_RUN;
+}
+
+/* ==== carry: the car carried from one T.R.I.P. mission to the next - its parts' conditions (vehscn.vsf, vsf.h), the
+ * mission's field salvage (vehscn.vsf's SALV), the van and the repair order (user.rpr, kept in memory), installing
+ * parts and choosing repairs on the build and repair form. docs/DECOMP.md "The car carried between T.R.I.P.
+ * missions" ==== */
+
+static int chunk_u32(const uint8_t *d, size_t n, const char *tag, size_t off, int dflt)
+{
+    bwd2_chunk ch[16];
+    int nc = d ? bwd2_chunks(d, n, ch, 16) : -1;
+    if (nc < 1) return dflt;
+    const bwd2_chunk *c = bwd2_find(ch, nc > 16 ? 16 : nc, tag, 0);
+    return c && c->size >= off + 4 ? (int)bwd2_u32(c->data + off) : dflt;
+}
+
+/* the catalogue record of a code (0x4892e0's records, found by their +0x3b as 0x1001fe10 does): its name, type and
+ * full condition (+0x4c) as car_parts gives them. -1: none */
+static int cat_info(shell *s, const char *code, char *name, size_t nn, int *type, int *full)
+{
+    const char *dot = strrchr(code, '.');
+    size_t n = 0;
+    if (dot && (!strcmp(dot, ".gdf") || !strcmp(dot, ".wdf"))) {
+        uint8_t *d = i76fs_read(s->fs, code, &n);
+        int r = -1;
+        if (d && dot[1] == 'g') {
+            gdf_def g;
+            int tu;
+            if (!gdf_load(d, n, &g)) { snprintf(name, nn, "%s", g.name); gdf_kind(&g, type, &tu); *full = chunk_u32(d, n, "GDFC", 0x30, 0); r = 0; }
+        } else if (d) {
+            wdf_def w;
+            memset(&w, 0, sizeof w);
+            if (!wdf_load(d, n, &w)) { snprintf(name, nn, "%s", w.name); *type = 5; *full = chunk_u32(d, n, "WDFC", 0x28, 0); r = 0; wdf_free(&w); }
+        }
+        free(d);
+        return r;
+    }
+    int k = atoi(code + 3);
+    if (!strncmp(code, "spc", 3)) {
+        if (k < 1 || k > 9) return -1;
+        snprintf(name, nn, "%s", special_name[k]);
+        *type = 13;
+        *full = 0;
+        return 0;
+    }
+    int t = !strncmp(code, "eng", 3) ? 2 : !strncmp(code, "sus", 3) ? 3 : !strncmp(code, "bra", 3) ? 4 : 0;
+    if (!t || k < 1) return -1;
+    uint8_t *d = i76fs_read(s->fs, "compnent.cdf", &n);
+    cdf_def c;
+    int ok = d && !cdf_load(d, n, &c);
+    free(d);
+    if (!ok) return -1;
+    const cdf_part *row = t == 2 ? (k <= c.nengine ? &c.engine[k - 1] : NULL)
+                        : t == 3 ? (k <= c.nsuspension ? &c.suspension[k - 1] : NULL) : (k <= c.nbrakes ? &c.brakes[k - 1] : NULL);
+    if (!row) return -1;
+    snprintf(name, nn, "%s", row->name);
+    *type = t;
+    *full = (int)row->w0;
+    return 0;
+}
+
+/* 0x1001fe10(where, code, condition, kind): a node at the end of the part list with the catalogue record of that code.
+ * Field salvage (4): the condition given, or with -1 and kind 1 (the mission's .FSI) rand() % 100 - below 5 whole,
+ * below 30 three quarters, below 50 a quarter, else half; else whole. The van (2): whole */
+static void part_new(shell *s, int where, const char *code, int cond, int kind)
+{
+    char name[32];
+    int type = 0, full = 0;
+    if (s->npart >= 64 || cat_info(s, code, name, sizeof name, &type, &full)) return;
+    trip_part *p = &s->part[s->npart++];
+    memset(p, 0, sizeof *p);
+    snprintf(p->name, sizeof p->name, "%.30s", name);
+    snprintf(p->code, sizeof p->code, "%s", code);
+    p->type = type;
+    p->full = full;
+    p->where = where;
+    p->slot = -1;
+    p->cond = full;
+    if (where == 4 && cond != -1) p->cond = cond;
+    else if (where == 4 && kind == 1) {
+        int r = crand(s) % 100;
+        p->cond = r < 5 ? full : r < 30 ? full * 3 / 4 : r < 50 ? full / 4 : full / 2;
+    }
+}
+
+/* the car's parts in its record's order: wheels (FR, FL, then MR, ML when there are six, BR, BL), weapons */
+static int car_wheels(const shell *s, int idx[6])
+{
+    int n = 0;
+    for (int i = 0; i < s->npart && n < 6; i++)
+        if (s->part[i].where == 1 && s->part[i].type == 5 && s->part[i].slot >= 0) idx[n++] = i;
+    return n;
+}
+static int car_first(const shell *s, int type)
+{
+    for (int i = 0; i < s->npart; i++)
+        if (s->part[i].where == 1 && (s->part[i].type == type || (type == 4 && s->part[i].type == 1))) return i;
+    return -1;
+}
+/* fidshell: a weapon's slot is its mount (the hardpoint it is on, the car record's +0x784) */
+static int weapon_mount(const shell *s, int slot) { (void)s; return slot; }
+
+/* between missions: the table's +0x18 (0x48b420) reads vehscn.vsf - its SALV records through 0x1001fdf0 as field
+ * salvage (0x1001fe10(4, ...)) - and 0x10020fb0 puts its values on the car's parts: the engine (type 2), brakes (4),
+ * suspension (3), the wheels in the record's order (+0xc, +0x10; then +0x14 .. +0x20 with six, +0x1c / +0x20 with
+ * four) and each weapon the condition of the WPST with its mount; armour and chassis (+0x118 / +0x128) into
+ * 0x1008ba68 / 0x1008ba50 */
+static void vsf_read_shell(shell *s)
+{
+    size_t n = 0;
+    uint8_t *d = i76fs_read(s->fs, "vehscn.vsf", &n);
+    vsf_state v;
+    if (!d || !n || vsf_parse(d, n, &v)) { free(d); return; }
+    free(d);
+    for (int k = 0; k < v.nsalv; k++) part_new(s, 4, v.salv[k].name, v.salv[k].cond, v.salv[k].kind);
+    memcpy(s->armour, v.armour, sizeof s->armour);
+    memcpy(s->chassis, v.chassis, sizeof s->chassis);
+    memcpy(s->spec_b, v.spec, 3);
+    int i;
+    if ((i = car_first(s, 2)) >= 0) s->part[i].cond = v.engine;
+    if ((i = car_first(s, 4)) >= 0) s->part[i].cond = v.brakes;
+    if ((i = car_first(s, 3)) >= 0) s->part[i].cond = v.suspension;
+    int w[6], nw = car_wheels(s, w);
+    static const int six[6] = { 0, 1, 2, 3, 4, 5 }, four[4] = { 0, 1, 4, 5 };
+    for (int k = 0; k < nw; k++) s->part[w[k]].cond = v.wheel[nw > 4 ? six[k] : four[k < 4 ? k : 3]];
+    for (int p = 0; p < s->npart; p++) {
+        if (s->part[p].where != 1 || s->part[p].type < 6 || s->part[p].type > 11) continue;
+        int m = weapon_mount(s, s->part[p].slot);
+        for (int k = 0; k < v.nweap; k++)
+            if (v.weap[k].mount == m) { s->part[p].cond = v.weap[k].cond; break; }
+    }
+}
+
+/* 0x10021370 then the table's +0x1c (0x48b540 -> 0x48b700 -> 0x487c90): the car's parts' conditions back into the
+ * record and out as "addon\vehscn.vsf" - VCST's armour and chassis both from +0x118 (the armour), velocity and height
+ * 0, each weapon {mount, condition, -1} */
+static void vsf_write_shell(shell *s)
+{
+    vsf_state v;
+    memset(&v, 0, sizeof v);
+    snprintf(v.car, sizeof v.car, "vehscn.vcf");
+    memcpy(v.armour, s->armour, sizeof v.armour);
+    memcpy(v.chassis, s->armour, sizeof v.chassis);
+    memcpy(v.spec, s->spec_b, 3);
+    int i;
+    if ((i = car_first(s, 2)) >= 0) v.engine = s->part[i].cond;
+    if ((i = car_first(s, 4)) >= 0) v.brakes = s->part[i].cond;
+    if ((i = car_first(s, 3)) >= 0) v.suspension = s->part[i].cond;
+    int w[6], nw = car_wheels(s, w);
+    static const int six[6] = { 0, 1, 2, 3, 4, 5 }, four[4] = { 0, 1, 4, 5 };
+    for (int k = 0; k < nw; k++) v.wheel[nw > 4 ? six[k] : four[k < 4 ? k : 3]] = s->part[w[k]].cond;
+    for (int p = 0; p < s->npart && v.nweap < VSF_WEAPONS; p++) {
+        if (s->part[p].where != 1 || s->part[p].type < 6 || s->part[p].type > 11 || s->part[p].slot < 0) continue;
+        v.weap[v.nweap].mount = weapon_mount(s, s->part[p].slot);
+        v.weap[v.nweap].cond = s->part[p].cond;
+        v.weap[v.nweap].ammo = -1;
+        v.nweap++;
+    }
+    size_t n = 0;
+    uint8_t *d = vsf_build(&v, 1, 0, &n);
+    if (!d || i76fs_put(s->fs, "vehscn.vsf", d, n)) snprintf(s->note, sizeof s->note, "vehscn.vsf cannot be made");
+    free(d);
+}
+
+/* user.rpr (0x1001c7a0 at DONE / NEXT MISSION after mission 12): the parts in repair (3), then the van's (2) */
+static void van_keep(shell *s)
+{
+    s->nvan = 0;
+    for (int pass = 3; pass >= 2; pass--)
+        for (int i = 0; i < s->npart && s->nvan < 64; i++)
+            if (s->part[i].where == pass) s->van[s->nvan++] = s->part[i];
+}
+
+/* user.rpr read (0x1001cc10): after a won mission the parts in repair come back whole (+0xc = the record's +0x4c) and
+ * in the van (+0x10 = 2) */
+static void van_add(shell *s)
+{
+    for (int i = 0; i < s->nvan && s->npart < 64; i++) {
+        trip_part *p = &s->part[s->npart++];
+        *p = s->van[i];
+        if (p->where == 3 && s->outcome == SHELL_WON) { p->cond = p->full; p->where = 2; }
+    }
+}
+
+/* the .VCF's engine, suspension and brakes rows (VCFC +42, +46, +50) from the parts in the car - what the port can
+ * change of the file the original writes whole from the record (0x1001d6a0 -> 0x487d60) */
+static void car_rows(shell *s)
+{
+    bwd2_chunk ch[64];
+    int nch = s->car ? bwd2_chunks(s->car, s->carlen, ch, 64) : -1;
+    const bwd2_chunk *c = nch > 0 ? bwd2_find(ch, nch > 64 ? 64 : nch, "VCFC", 0) : NULL;
+    if (!c || c->size < 54) return;
+    uint8_t *at = s->car + (c->data - s->car);
+    static const struct { int type; size_t off; } rows[3] = { { 2, 42 }, { 3, 46 }, { 4, 50 } };
+    for (int k = 0; k < 3; k++) {
+        int i = car_first(s, rows[k].type), r = i >= 0 && strlen(s->part[i].code) > 3 ? atoi(s->part[i].code + 3) : 0;
+        if (r > 0) { at[rows[k].off] = (uint8_t)(r - 1); at[rows[k].off + 1] = at[rows[k].off + 2] = at[rows[k].off + 3] = 0; }
+    }
+}
+
+/* ---- the form's parts picker: 0x1000eb00 (a press in the PARTS box right of x1 - 12): line 0 the engines (DATABASE
+ * 36 frame 0, the salvage screen's ENGINES list), 1 the suspensions (frame 1, SUSPENSIONS), 2 the brakes (frame 2,
+ * BRAKES); 3 - 6 the tires (0x10007930: frame 10's scrolled list, not rebuilt). 0x1000d6d0 draws it at (0xea,
+ * 240 - h / 2), 172 x h (0x1005f8c8: 136, 136, 152) with shadows (x + 6, y + h, w, 6) and (x + w, y + 6, 6, h) in
+ * colour 15, each entry's bar and "{ %s" / "| %s" / "} %s" at (x + list x0 + 3, y + list y0 + 1 + line x 0x1006af60)
+ * in font 69; its two hot records {x0, x1, y0, y1} from the corner: the list and CANCEL (0x1005f828 / 38, 0x1005f8a8 /
+ * b8, 0x1005f888 / 98) ---- */
+static const short pk_h[3] = { 136, 136, 152 };
+static const short pk_hot[3][2][4] = { { { 13, 158, 29, 96 }, { 88, 158, 110, 125 } }, { { 13, 158, 29, 97 }, { 89, 158, 111, 124 } },
+                                       { { 9, 158, 29, 112 }, { 90, 158, 125, 138 } } };
+static const int pk_box[3] = { 0, 5, 4 };
+
+static void bar_at(shell *s, const trip_part *p, int x, int y)   /* 0x10036600 */
+{
+    if (p->cond == p->full) return;
+    int which = p->cond < p->full / 3.0 ? 0 : p->full / 3.0 * 2.0 > p->cond ? 1 : 2;
+    shp_draw(s->pix, s->bars[which], s->barlen[which], s->barframe[which], x, y);
+}
+static void part_line(shell *s, const trip_part *p, int x, int y)
+{
+    char line[48];
+    bar_at(s, p, x, y);
+    snprintf(line, sizeof line, "%s%s", p->where == 1 ? "{ " : p->where == 2 ? "| " : p->where == 3 ? "} " : "", p->name);
+    text(s, x, y, line);
+}
+
+static void pick_draw(shell *s)
+{
+    int f = s->pick_frame, x = s->pick_x, y = s->pick_y, w = s->pick_w, h = s->pick_h, b = s->pick_box, lh = line_h(s);
+    fill(s, x + 6, y + h, w, 6, 0x0f);
+    fill(s, x + w, y + 6, 6, h, 0x0f);
+    shp_draw(s->pix, s->dlg, s->dlglen, f, x, y);
+    for (int k = 0; k < s->nbox[b]; k++) part_line(s, &s->part[s->box[b][k]], x + pk_hot[f][0][0] + 3, y + pk_hot[f][0][2] + 1 + k * lh);
+}
+
+static void parts_picker(shell *s, int line)
+{
+    if (line > 6) return;
+    if (line > 2) { ls_open(s, 1, line); return; }   /* fidshell: 0x10007930 (LS_TIRES) */
+    if (!s->built) make_lists(s);
+    s->pick = 1;
+    s->pick_frame = line;
+    s->pick_line = line;
+    s->pick_box = pk_box[line];
+    s->pick_w = 0xac;
+    s->pick_h = pk_h[line];
+    s->pick_x = 0xea;
+    s->pick_y = 240 - pk_h[line] / 2;
+    pick_draw(s);
+}
+
+static void pick_close(shell *s)
+{
+    restore(s, s->pick_x, s->pick_y, s->pick_w + 10 + (s->pick == 2 ? 2 : 0), s->pick_h + 10 + (s->pick == 2 ? 2 : 0));
+    s->pick = 0;
+    repair_draw(s);
+}
+
+/* ---- SELECT REPAIRS (0x1000e7d0): DATABASE 36 frame 6 (608 x 288) at (16, 96), shadows (x + 12, y + h, w, 12) and
+ * (x + w, y + 12, 12, h); the six car and van lists (the hot records 0x1005f908 .. 0x1005f980 {id, x0, x1, y0, y1,
+ * list}: ENGINES, SPECIALS, WEAPONS, WHEELS, BRAKES, SUSPENSIONS) each line with its bar and "{ %s" ... at (x + x0 + 3,
+ * y + y0 + 2) (0x1000e640); DONE 6 and CANCEL 7. A press (0x1000da90, strict bounds from the corner): a list's line
+ * (0x1000ed10) - a part whose condition is not full goes into repair (+0x10 = 3, its old place kept at +0x18) unless
+ * the repair time would pass 32 (0x1006b328; a part's time is its kind's weight 0x1005cbc0 times 3 below a third of
+ * full, 2 below two thirds, else 1: 0x10008190); a part in repair goes back where it was (or to the van). DONE: the
+ * repair order is the parts in repair (0x10006f50 takes them off the car's PARTS list); CANCEL puts every clicked part
+ * back (+0x18) ---- */
+static const short rp_hot[8][4] = { { 10, 156, 31, 81 }, { 10, 156, 99, 251 }, { 157, 303, 49, 234 }, { 305, 451, 49, 234 },
+                                    { 448, 597, 31, 115 }, { 451, 597, 134, 200 }, { 298, 438, 262, 278 }, { 459, 598, 262, 278 } };
+static const int rp_weight[14] = { 0, 1, 4, 3, 2, 1, 2, 2, 2, 1, 1, 2, 5, 5 };   /* 0x1005cbc0 */
+
+static int repair_cost(const trip_part *p)
+{
+    int k = p->cond < p->full * 0.3333333333333333 ? 3 : p->full * 0.3333333333333333 * 2.0 > p->cond ? 2 : 1;
+    return k * (p->type >= 0 && p->type < 14 ? rp_weight[p->type] : 0);
+}
+static int repair_time(const shell *s)   /* 0x10008190: the parts in repair */
+{
+    int t = 0;
+    for (int i = 0; i < s->npart; i++) if (s->part[i].where == 3) t += repair_cost(&s->part[i]);
+    return t;
+}
+
+static void rp_draw(shell *s)
+{
+    int x = s->pick_x, y = s->pick_y, lh = line_h(s);
+    fill(s, x + 12, y + s->pick_h, s->pick_w, 12, 0x0f);
+    fill(s, x + s->pick_w, y + 12, 12, s->pick_h, 0x0f);
+    shp_draw(s->pix, s->dlg, s->dlglen, 6, x, y);
+    for (int b = 0; b < 6; b++)
+        for (int k = 0; k < s->nbox[b]; k++) {
+            int ty = y + rp_hot[b][2] + 2 + k * lh;
+            if (ty + lh > y + rp_hot[b][3]) break;
+            part_line(s, &s->part[s->box[b][k]], x + rp_hot[b][0] + 3, ty);
+        }
+}
+
+static void repair_picker(shell *s)
+{
+    if (!s->built) make_lists(s);
+    s->pick = 2;
+    s->pick_x = 16;
+    s->pick_y = 96;
+    s->pick_w = 608;
+    s->pick_h = 288;
+    for (int i = 0; i < 64; i++) s->rep_was[i] = -1;
+    rp_draw(s);
+}
+
+static int pick_frame(shell *s)
+{
+    if (s->state != 1) return SHELL_RUN;
+    int x = s->mx - s->pick_x, y = s->my - s->pick_y, lh = line_h(s);
+    if (s->pick == 1) {   /* 0x1000d4c0 */
+        const short (*hot)[4] = pk_hot[s->pick_frame];
+        if (in_rect(x, y, hot[1])) { pick_close(s); return SHELL_RUN; }
+        if (!in_rect(x, y, hot[0])) return SHELL_RUN;
+        int line = (y - hot[0][2]) / lh, b = s->pick_box;
+        if (line >= s->nbox[b]) return SHELL_RUN;
+        int box0[7], spec[3];
+        form_parts(s, box0, spec);
+        if (box0[s->pick_line] >= 0) s->part[box0[s->pick_line]].where = 2;   /* the PARTS line's part to the van */
+        s->part[s->box[b][line]].where = 1;                                    /* the one picked into the car */
+        pick_close(s);
+        return SHELL_RUN;
+    }
+    int hit = -1;
+    for (int k = 0; k < 8 && hit < 0; k++) if (in_rect(x, y, rp_hot[k])) hit = k;
+    if (hit < 0) return SHELL_RUN;
+    if (hit == 6 || hit == 7) {
+        if (hit == 7)
+            for (int i = 0; i < s->npart; i++) if (s->rep_was[i] >= 0) s->part[i].where = s->rep_was[i];
+        pick_close(s);
+        return SHELL_RUN;
+    }
+    int line = (y - rp_hot[hit][2]) / lh;
+    if (line < 0 || line >= s->nbox[hit]) return SHELL_RUN;
+    int pi = s->box[hit][line];
+    trip_part *p = &s->part[pi];
+    if (p->cond == p->full) return SHELL_RUN;
+    if (p->where == 3) p->where = s->rep_was[pi] >= 0 ? s->rep_was[pi] : 2;
+    else {
+        int t = repair_time(s);
+        if (t >= 32 || t + repair_cost(p) > 32) return SHELL_RUN;   /* 0x10008140: a sound only */
+        s->rep_was[pi] = p->where;
+        p->where = 3;
+        p->seq = ++s->seq_next;   /* fidshell: appended to the repair order (0x1000ed10 -> 0x10034a30 at the end) */
+    }
+    rp_draw(s);
+    return SHELL_RUN;
+}
+
+/* the REPAIR ORDER box (0x100064a0 with 0x1005cac0: x 450 .. 616, y 48 .. 263): its place from the picture, then from
+ * the scroll place (0x1006b0f8) at most ten parts of the repair order, each its bar and name at (x0 + 1, y0 + line + 2
+ * + k x line). fidshell: the order is the order they went in (0x1005c904); the REPAIR TIME bar 0x10010e70 - the
+ * repair times (0x10008190's weights x 3 / 2 / 1 by thirds of full) of the lines shown, at most 32, halved: that frame
+ * of DATABASE 63 (0x1005fb50, loaded by the form's start 0x10010fe0) at (0x26a, 0x30) */
+static void repair_order_draw(shell *s)
+{
+    int lh = line_h(s), ro[64], n = repair_order(s, ro), t = 0, y = 48 + lh + 2;
+    restore(s, 450, 48, 616 - 450 + 1, 263 - 48 + 1);
+    for (int k = s->ro_scroll; k < n && k < s->ro_scroll + 10; k++, y += lh) {
+        const trip_part *p = &s->part[ro[k]];
+        t += repair_cost(p);
+        bar_at(s, p, 451, y);
+        text(s, 451, y, p->name);
+    }
+    if (t > 32) t = 32;
+    if (s->rtime) shp_draw(s->pix, s->rtime, s->rtimelen, t >> 1, 0x26a, 0x30);
+}
+
+/* ==== fidshell: the rest of the build and repair form (0xc00f) ====
+ * 0x10006c20 (from the form's start 0x10005ca0): the weapons box's lines from the car record's hardpoints (+0x864 the
+ * count, +0x868 12-byte records {mount, side, type} that I76.EXE's 0x489cf0 fills from the .VDF's HLOC in order): type
+ * 1 or 3 "#n Top", 2 or 5 with side 1 "#n Fwd" / side 2 "#n Rear" (another side: no line), 4 "#n Dropper" ("#%d %s",
+ * a count per label); the lines are Fwd's, Top's, Rear's (their mounts in that order at 0x1006b2a8), the droppers
+ * another box under them. 0x10005ca0 makes the weapons box's y1 (0x1005ca74) 165 + lines x line height and the
+ * droppers' box (0x1005ca80) that .. + droppers x line height */
+static void form_hardpoints(shell *s)
+{
+    s->nwl = s->ndl = 0;
+    for (int i = 0; i < 16; i++) s->hp_type[i] = 0;
+    vcf_def v;
+    vdf_def vd;
+    size_t n = 0;
+    if (!s->car || vcf_load(s->car, s->carlen, &v)) return;
+    uint8_t *d = i76fs_read(s->fs, v.vdf, &n);
+    if (!d || vdf_load(d, n, &vd)) { free(d); return; }
+    free(d);
+    int fm[8], tm[8], rm[8], nf = 0, nt = 0, nr = 0;
+    for (int h = 0; h < vd.nhard && h < 16; h++) {
+        int type = (int)vd.hard[h].type, side = (int)vd.hard[h].w1, m = (int)vd.hard[h].mount;
+        s->hp_type[h] = type;
+        if ((type == 1 || type == 3) && nt < 8) tm[nt++] = m;
+        else if ((type == 2 || type == 5) && side == 1 && nf < 8) fm[nf++] = m;
+        else if ((type == 2 || type == 5) && side == 2 && nr < 8) rm[nr++] = m;
+        else if (type == 4 && s->ndl < 8) {
+            snprintf(s->dl_label[s->ndl], sizeof s->dl_label[0], "#%d %s", s->ndl + 1, "Dropper");
+            s->dl_mount[s->ndl++] = m;
+        }
+    }
+    vdf_free(&vd);
+    for (int k = 0; k < nf && s->nwl < 8; k++, s->nwl++) { s->wl_mount[s->nwl] = fm[k]; snprintf(s->wl_label[s->nwl], sizeof s->wl_label[0], "#%d %s", k + 1, "Fwd"); }
+    for (int k = 0; k < nt && s->nwl < 8; k++, s->nwl++) { s->wl_mount[s->nwl] = tm[k]; snprintf(s->wl_label[s->nwl], sizeof s->wl_label[0], "#%d %s", k + 1, "Top"); }
+    for (int k = 0; k < nr && s->nwl < 8; k++, s->nwl++) { s->wl_mount[s->nwl] = rm[k]; snprintf(s->wl_label[s->nwl], sizeof s->wl_label[0], "#%d %s", k + 1, "Rear"); }
+    if (s->nwl > 6) s->nwl = 6;   /* 0x10034920(6): the weapons lines' list holds six */
+}
+
+/* the weapon on a weapons line / a droppers line (0x1005c908 / 0x1005c90c as 0x10036fc0 fills them: the part in the
+ * car on that mount), -1 none */
+static int weapon_on(const shell *s, int mount)
+{
+    for (int i = 0; i < s->npart; i++)
+        if (s->part[i].where == 1 && s->part[i].type >= 6 && s->part[i].type <= 11 && s->part[i].slot == mount) return i;
+    return -1;
+}
+static int wbox_y1(const shell *s) { return 165 + s->nwl * line_h(s); }        /* 0x1005ca74 */
+static int dbox_y1(const shell *s) { return wbox_y1(s) + s->ndl * line_h(s); }  /* 0x1005ca94 */
+
+/* 0x10006110 (the labels: Fwd, Top, Rear, Dropper at (x0 - 0x4b, y + 3) in font 71 with the arrow 0x10010f10 at
+ * (0xfe, y), y from y0 + 1 by the line height; "Hand" at (x0 - 0x4b, 0xff) in font 71 and ".45 CAL" at (0x6c, 0xfb) in
+ * font 69 - the hand gun, always), 0x10006320 (the weapons lines: the place (x0, y0, x1 - x0 - 0xe, y1 - y0 + 1) from
+ * the picture, each line's bar and name at (x0 + 1, y0 + 2 + line)) and 0x100063e0 (the droppers likewise) */
+static void weapons_draw(shell *s)
+{
+    int lh = line_h(s), y = 166, y1 = wbox_y1(s), y2 = dbox_y1(s);
+    for (int k = 0; k < s->nwl; k++, y += lh) {
+        text_in(s, s->font71, s->font71len, 106 - 0x4b, y + 3, s->wl_label[k]);
+        shp_draw(s->pix, s->dlg, s->dlglen, 0xe, 0xfe, y);
+    }
+    for (int k = 0; k < s->ndl; k++, y += lh) {
+        text_in(s, s->font71, s->font71len, 106 - 0x4b, y + 3, s->dl_label[k]);
+        shp_draw(s->pix, s->dlg, s->dlglen, 0xe, 0xfe, y);
+    }
+    text_in(s, s->font71, s->font71len, 106 - 0x4b, 0xff, "Hand");
+    text(s, 0x6c, 0xfb, ".45 CAL");
+    restore(s, 106, 165, 266 - 106 - 0xe, y1 - 165 + 1);
+    for (int k = 0; k < s->nwl; k++) {
+        int i = weapon_on(s, s->wl_mount[k]);
+        if (i >= 0) { bar_at(s, &s->part[i], 107, 165 + 2 + k * lh); text(s, 107, 165 + 2 + k * lh, s->part[i].name); }
+    }
+    restore(s, 106, y1, 266 - 106 - 0xe, y2 - y1 + 1);
+    for (int k = 0; k < s->ndl; k++) {
+        int i = weapon_on(s, s->dl_mount[k]);
+        if (i >= 0) { bar_at(s, &s->part[i], 107, y1 + 2 + k * lh); text(s, 107, y1 + 2 + k * lh, s->part[i].name); }
+    }
+}
+
+/* the repair order 0x1005c904: the parts in repair in the order they went in */
+static int repair_order(const shell *s, int out[64])
+{
+    int n = 0;
+    for (int i = 0; i < s->npart && n < 64; i++) if (s->part[i].where == 3) out[n++] = i;
+    for (int a = 1; a < n; a++)
+        for (int b = a; b > 0 && s->part[out[b - 1]].seq > s->part[out[b]].seq; b--) { int t = out[b]; out[b] = out[b - 1]; out[b - 1] = t; }
+    return n;
+}
+
+/* ---- the scrolled pickers (0x1000f5e0 with the record 0x1005cc48: x 320 - 172 / 2, y 240 - 268 / 2, 172 x 268, the
+ * list at (x + 17, y + 48), 11 lines; hot records 0x1005cbf8 .. {id, x0, x1, y0, y1} from the corner: 0 the up arrow
+ * (18..36, 8..24), 1 the down arrow (18..36, 235..251), 2 the list (17..155, 48..231), 3 CANCEL (88..158, 241..257)).
+ * Opening: the shadows (x + 6, y + h, w, 6) and (x + w, y + 6, 6, h) in colour 15, the frame (DATABASE 36: 10 the
+ * tires', 8 the weapons'), the screen kept (0x1002fa48 into 0x1006c2e0), the scroll place given if the list is longer,
+ * else 0, the list drawn. Its frame (0x1000dc30): a press on the list's line (y - (y + 48)) / line + scroll below the
+ * count picks it (+0x30) and closes; CANCEL closes; closing puts (x, y, w + 10, h + 10) back from the picture and
+ * calls the pick (+0x24). The arrows: scroll -1 (at 0 nothing) / +1 (not past count - lines), the list's place (x +
+ * 17, y + 48, 172, 268) from the kept screen and the list again - repeated every 100 ms while the button is held.
+ * The lists (0x100077f0, 0x10007220, 0x10007450): from the scroll place, each entry's bar and "{ %s" / "| %s" /
+ * "} %s" at (x0, y) in font 69 ---- */
+enum { LS_NONE, LS_TIRES, LS_WEAPONS, LS_DROPPERS };
+static const short ls_hot[4][4] = { { 18, 36, 8, 24 }, { 18, 36, 235, 251 }, { 17, 155, 48, 231 }, { 88, 158, 241, 257 } };
+#define LS_X (320 - 172 / 2)
+#define LS_Y (240 - 268 / 2)
+
+static void ls_list_draw(shell *s)
+{
+    int lh = line_h(s), y = LS_Y + 48;
+    for (int i = s->ls_scroll; i < s->ls_n && i < s->ls_scroll + 11; i++, y += lh) {
+        const trip_part *p = &s->part[s->ls_items[i]];
+        char line[48];
+        bar_at(s, p, LS_X + 17, y);
+        snprintf(line, sizeof line, "%s%s", p->where == 1 ? "{ " : p->where == 2 ? "| " : p->where == 3 ? "} " : "", p->name);
+        text(s, LS_X + 17, y, line);
+    }
+}
+
+static void ls_open(shell *s, int kind, int line)
+{
+    if (!s->built) make_lists(s);
+    s->ls_kind = kind;
+    s->ls_line = line;
+    s->ls_n = 0;
+    if (kind == LS_TIRES)
+        for (int k = 0; k < s->nbox[3] && s->ls_n < 64; k++) s->ls_items[s->ls_n++] = s->box[3][k];   /* 0x10066d2c */
+    else   /* 0x10036fc0's end: the WEAPONS list's droppers (catalogue type 8) in order to 0x1005c918, the rest to
+            * 0x1005c914 ordered by 0x1001bb40 (as the field salvage lists: the condition, the catalogue's +0x31
+            * number not kept - ASSUMPTIONS) */
+        for (int k = 0; k < s->nbox[2] && s->ls_n < 64; k++) {
+            int pi = s->box[2][k], dropper = s->part[pi].type == 8, at = s->ls_n;
+            if ((kind == LS_DROPPERS) != dropper) continue;
+            if (!dropper) { at = 0; while (at < s->ls_n && !(s->part[pi].cond >= s->part[s->ls_items[at]].cond)) at++; }
+            memmove(&s->ls_items[at + 1], &s->ls_items[at], (size_t)(s->ls_n - at) * sizeof s->ls_items[0]);
+            s->ls_items[at] = pi;
+            s->ls_n++;
+        }
+    int keep = kind == LS_TIRES ? s->tire_scroll : s->weap_scroll;   /* 0x1006b120 / 0x1006b1f8 */
+    s->ls_scroll = s->ls_n > keep ? keep : 0;
+    fill(s, LS_X + 6, LS_Y + 268, 172, 6, 0x0f);
+    fill(s, LS_X + 172, LS_Y + 6, 6, 268, 0x0f);
+    shp_draw(s->pix, s->dlg, s->dlglen, kind == LS_TIRES ? 10 : 8, LS_X, LS_Y);
+    memcpy(s->ls_save, s->pix, sizeof s->ls_save);
+    ls_list_draw(s);
+}
+
+/* the picks: 0x100076c0 (tires), 0x10007120 (weapons), 0x10007360 (droppers) - the scroll place kept; the part
+ * picked into the car (+0x10 = 1) on the clicked line, off any other line it was on; the line's part before it to the
+ * van (2); out of the repair order; the form drawn again (0x10006780) */
+static void repair_draw(shell *s);
+static void ls_close(shell *s, int picked)
+{
+    if (s->ls_kind == LS_TIRES) s->tire_scroll = s->ls_scroll; else s->weap_scroll = s->ls_scroll;
+    restore(s, LS_X, LS_Y, 172 + 10, 268 + 10);
+    if (picked >= 0) {
+        trip_part *p = &s->part[s->ls_items[picked]];
+        int old;
+        if (s->ls_kind == LS_TIRES) {
+            static const int wslot[4] = { 0, 1, 4, 5 };   /* Tire FR, FL, RR, RL: the wheels' places */
+            int box0[7], spec[3];
+            form_parts(s, box0, spec);
+            old = box0[s->ls_line];
+            p->where = 1;
+            if (old >= 0 && &s->part[old] != p) { s->part[old].where = 2; s->part[old].slot = -1; }
+            p->slot = wslot[s->ls_line - 3];
+        } else {
+            int m = s->ls_kind == LS_WEAPONS ? s->wl_mount[s->ls_line] : s->dl_mount[s->ls_line];
+            old = weapon_on(s, m);
+            p->where = 1;
+            if (old >= 0 && &s->part[old] != p) { s->part[old].where = 2; s->part[old].slot = -1; }
+            p->slot = m;
+        }
+    }
+    s->ls_kind = LS_NONE;
+    repair_draw(s);
+}
+
+static int ls_frame(shell *s)
+{
+    if (s->state != 1) return SHELL_RUN;
+    int x = s->mx - LS_X, y = s->my - LS_Y, hit = -1;
+    for (int k = 0; k < 4 && hit < 0; k++) if (in_rect(x, y, ls_hot[k])) hit = k;
+    if (hit == 3) { ls_close(s, -1); return SHELL_RUN; }
+    if (hit == 2) {
+        int line = (s->my - (LS_Y + 48)) / line_h(s) + s->ls_scroll;
+        if (line < s->ls_n) ls_close(s, line);
+        return SHELL_RUN;
+    }
+    if (hit == 0 || hit == 1) {   /* the port: one step a press (the original repeats every 100 ms while held) */
+        if (hit == 0 && --s->ls_scroll < 0) { s->ls_scroll = 0; return SHELL_RUN; }
+        if (hit == 1 && ++s->ls_scroll + 11 > s->ls_n) { s->ls_scroll--; return SHELL_RUN; }
+        for (int yy = LS_Y + 48; yy < LS_Y + 48 + 268 && yy < SHELL_H; yy++)
+            memcpy(&s->pix[yy * SHELL_W + LS_X + 17], &s->ls_save[yy * SHELL_W + LS_X + 17], 172);
+        ls_list_draw(s);
+    }
+    return SHELL_RUN;
+}
+
+/* ---- the specials' picker (0x1000f310: right of x1 - 12 in the SPCL. box, 0x1000d6d0 with DATABASE 36 frame 5 (220
+ * high), the SPECIALS list, hot records 0x1005f848 {13..158, 29..182} and 0x1005f858 {89..158, 194..208}; the
+ * record's +0x10 = the SPCL. line). Its frame 0x1000f0b0: a press on the list's line (y - y0 - y) / line below the
+ * count: a part named "Empty" is refused (the picker stays); else the line's part to the van, the picked one off the
+ * line it is on - or, when it is on none, the first line with a part of its name empties (that part to the van) - and
+ * on the line, in the car; CANCEL closes. (Unlike the other pickers it does not take the part out of the repair
+ * order) ---- */
+static void specials_pick(shell *s, int line)
+{
+    if (!s->built) make_lists(s);
+    s->pick = 3;
+    s->pick_frame = 5;
+    s->pick_line = line;
+    s->pick_box = 1;
+    s->pick_w = 0xac;
+    s->pick_h = 220;
+    s->pick_x = 0xea;
+    s->pick_y = 240 - 220 / 2;
+    int f = 5, x = s->pick_x, y = s->pick_y, h = s->pick_h, lh = line_h(s);
+    fill(s, x + 6, y + h, 0xac, 6, 0x0f);
+    fill(s, x + 0xac, y + 6, 6, h, 0x0f);
+    shp_draw(s->pix, s->dlg, s->dlglen, f, x, y);
+    for (int k = 0; k < s->nbox[1]; k++) part_line(s, &s->part[s->box[1][k]], x + 13 + 3, y + 29 + 1 + k * lh);
+}
+
+static void pick_close(shell *s);
+static int specials_frame(shell *s)
+{
+    static const short hot[2][4] = { { 13, 158, 29, 182 }, { 89, 158, 194, 208 } };
+    if (s->state != 1) return SHELL_RUN;
+    int x = s->mx - s->pick_x, y = s->my - s->pick_y;
+    if (in_rect(x, y, hot[1])) { pick_close(s); return SHELL_RUN; }
+    if (!in_rect(x, y, hot[0])) return SHELL_RUN;
+    int line = (y - hot[0][2]) / line_h(s);
+    if (line < 0 || line >= s->nbox[1]) return SHELL_RUN;
+    int pi = s->box[1][line], box0[7], spec[3];
+    trip_part *p = &s->part[pi];
+    if (!strcmp(p->name, "Empty")) return SHELL_RUN;
+    form_parts(s, box0, spec);
+    int old = spec[s->pick_line], on = -1;
+    if (old >= 0) s->part[old].where = 2;
+    for (int k = 0; k < 3; k++) if (spec[k] == pi) on = k;
+    if (on < 0)
+        for (int k = 0; k < 3; k++)
+            if (spec[k] >= 0 && !strcmp(s->part[spec[k]].name, p->name)) { s->part[spec[k]].where = 2; s->part[spec[k]].slot = -1; break; }
+    if (old >= 0 && old != pi) s->part[old].slot = -1;
+    p->where = 1;
+    p->slot = s->pick_line;
+    pick_close(s);
+    return SHELL_RUN;
+}
+
+/* 0x10007040 (a press in the REPAIR ORDER box not on SELECT REPAIRS): 0x10036980 with the box's scroll record
+ * 0x1005ca10 (+0 its own scroll place; the up arrow {450..468, 48..64}, the down {450..468, 235..264}; between them
+ * the line is scroll + (y - y0) / line - 1) - the up arrow: both scroll places down by one (not below 0), the down
+ * arrow: up by one while ten lines are still shown (0x10036980) and below the count (0x1006b0f8); a line's part goes
+ * to the van (+0x10 = 2, not where it was) and out of the repair order. 1: draw the box again */
+static int repair_order_press(shell *s)
+{
+    static const short up[4] = { 450, 468, 48, 64 }, dn[4] = { 450, 468, 235, 264 };
+    int ro[64], n = repair_order(s, ro), k;
+    if (in_rect(s->mx, s->my, up)) {
+        if (--s->ro_rec < 0) { s->ro_rec = 0; return 0; }
+        if (--s->ro_scroll < 0) { s->ro_scroll = 0; return 1; }
+        return 1;
+    }
+    if (in_rect(s->mx, s->my, dn)) {
+        if (n - ++s->ro_rec < 10) { s->ro_rec--; return 0; }
+        if (n <= ++s->ro_scroll) { s->ro_scroll--; return 1; }
+        return 1;
+    }
+    if (up[3] > s->my || dn[2] < s->my) return 0;
+    k = s->ro_rec + (s->my - 48) / line_h(s) - 1;
+    if (k < 0 || k >= n) return 0;
+    s->part[ro[k]].where = 2;
+    return 1;
+}
+
+/* the form's other presses (0x100043d0's cases 1 - 3): left of the arrows (x < 0xfe) a part comes off its line -
+ * a weapon or special to the van (+0x10 = 2) and the line empty (the placeholder 0x1005c920); a dropper's line empties
+ * but the dropper keeps +0x10 = 1 (the code sets no 2 there); the arrow opens the line's picker (0x10007590(line, 1 /
+ * 2), 0x1000f310). A line of the weapons box opens its picker only when it has a hardpoint */
+static int form_press(shell *s, int box)
+{
+    int lh = line_h(s), box0[7], spec[3];
+    if (box == 1) {
+        int line = (s->my - 165) / lh;
+        if (line < 0 || line >= s->nwl) return 0;
+        if (s->mx >= 0xfe) { ls_open(s, LS_WEAPONS, line); return 1; }
+        int i = weapon_on(s, s->wl_mount[line]);
+        if (i >= 0) { s->part[i].where = 2; s->part[i].slot = -1; }
+    } else if (box == 2) {
+        int line = (s->my - wbox_y1(s)) / lh;
+        if (line < 0 || line >= s->ndl) return 0;
+        if (s->mx >= 0xfe) { ls_open(s, LS_DROPPERS, line); return 1; }
+        int i = weapon_on(s, s->dl_mount[line]);
+        if (i >= 0) s->part[i].slot = -1;
+    } else {
+        int line = (s->my - 274) / lh;
+        if (line < 0 || line > 2) return 0;
+        if (s->mx >= 0xfe) { specials_pick(s, line); return 1; }   /* 0x1000f310: x > x1 - 12 */
+        form_parts(s, box0, spec);
+        if (spec[line] >= 0) { s->part[spec[line]].where = 2; s->part[spec[line]].slot = -1; }
+    }
+    repair_draw(s);
+    return 1;
+}
+
+/* DONE's turret checks (0x10007d70 after the wheels): along the weapons lines, a part whose catalogue +0x22 is 11 (a
+ * turret: 0x489930, a GDF of family 2 - 5 with index 10 or more): a second one -> note 26 ("VEHICLES SUPPORT ONE
+ * TURRET ONLY"); one on a line whose mount's hardpoint record (+0x868 + mount x 12) is not of type 1 -> note 28 */
+static int part_turret(shell *s, const trip_part *p)
+{
+    size_t n = 0;
+    uint8_t *d = i76fs_read(s->fs, p->code, &n);
+    gdf_def g;
+    int t = 0, tu = 0;
+    if (d && !gdf_load(d, n, &g)) gdf_kind(&g, &t, &tu);
+    free(d);
+    return tu;
+}
+static int turret_note(shell *s)
+{
+    int seen = 0;
+    for (int k = 0; k < s->nwl; k++) {
+        int i = weapon_on(s, s->wl_mount[k]);
+        if (i < 0 || !part_turret(s, &s->part[i])) continue;
+        if (seen) return 0x1a;
+        seen = 1;
+        int m = s->wl_mount[k];
+        if (m < 0 || m >= 16 || s->hp_type[m] != 1) return 0x1c;
+    }
+    return 0;
+}
+
+/* ---- before mission 17 (0xc00d): 0x100337c0 - DATABASE 27 ("CHOOSE YOUR VEHICLE"), the shapes DATABASE 64
+ * (0x10066c18), the hot list 0x10066b60 {id, x0, x1, y0, y1}: 0 (8..198, 195..294), 1 (191..386, 195..305), 2 (304..590,
+ * 160..282), 3 (23..57, 60..79); its frame 0x10033880: the record under the pointer (0x10034c60) highlighted - the
+ * last one's place {x, y, w, h} (0x10066bb0: (8, 195, 190, 98), (191, 195, 194, 109), (304, 160, 285, 122)) from the
+ * picture, the new one's frame of 64 there (records 0 - 2 only); a press on one: I76PLYR.DEF, the car 0
+ * "vcgcourf.vcf", 1 "vgoonf.vcf", 2 "vstankf.vcf", 3 "vhelif.vcf" into the record (the table's +0x14), the catalogue,
+ * addon\vehscn.vcf and vehscn.vsf (0x1001de30 with no lists), the block's car = "vehscn.vcf" -> 0xc010 ---- */
+static const short ch_hot[4][4] = { { 8, 198, 195, 294 }, { 191, 386, 195, 305 }, { 304, 590, 160, 282 }, { 23, 57, 60, 79 } };
+static const short ch_at[3][4] = { { 8, 195, 190, 98 }, { 191, 195, 194, 109 }, { 304, 160, 285, 122 } };
+
+static void car_choice(shell *s)
+{
+    s->screen = SHELL_CAR_CHOICE;
+    s->focus = -1;
+    s->key_ptr = 0;
+    s->pick_line = -1;                                 /* 0x10092a30 */
+    if (load_picture(s, 0x1b)) snprintf(s->note, sizeof s->note, "DATABASE.MW2: entry 27 does not load");
+    if (!s->choice) s->choice = shell_db_entry(s, 0x40, 0, &s->choicelen);
+}
+
+static int car_choice_frame(shell *s)
+{
+    int hit = -1;
+    for (int k = 0; k < 4 && hit < 0; k++) if (in_rect(s->mx, s->my, ch_hot[k])) hit = k;
+    if (hit != s->pick_line) {
+        if (s->pick_line >= 0 && s->pick_line < 3)
+            restore(s, ch_at[s->pick_line][0], ch_at[s->pick_line][1], ch_at[s->pick_line][2], ch_at[s->pick_line][3]);
+        if (hit >= 0 && hit < 3) shp_draw(s->pix, s->choice, s->choicelen, hit, ch_at[hit][0], ch_at[hit][1]);
+        s->pick_line = hit;
+    }
+    if (s->state != 1 || hit < 0) return SHELL_RUN;
+    static const char *const car[4] = { "vcgcourf.vcf", "vgoonf.vcf", "vstankf.vcf", "vhelif.vcf" };
+    plyr_write(s);
+    if (load_car(s, car[hit])) return SHELL_RUN;
+    car_parts(s);
+    vsf_write_shell(s);
+    write_car(s);
+    return launch(s);
 }
 
 /* ==== shell3: the rest a single player needs - SAVE BOOKMARK (state 1, 0x1001ad30), LOAD BOOKMARK (state 11,
@@ -1316,7 +2235,10 @@ static void trip_of(const shell *s, bm_trip *t)
         bm_part *q = &t->part[t->npart++];
         snprintf(q->name, sizeof q->name, "%s", p->name);
         q->type = p->type; q->where = p->where; q->cond = p->cond; q->full = p->full; q->slot = p->slot;
+        snprintf(q->code, sizeof q->code, "%s", p->code);   /* carry */
     }
+    memcpy(t->armour, s->armour, sizeof t->armour);          /* carry: 0x1008ba68 / 0x1008ba50 */
+    memcpy(t->chassis, s->chassis, sizeof t->chassis);
 }
 static void trip4_write(shell *s)
 {
@@ -1471,7 +2393,7 @@ static int options_frame(shell *s)
         break;
     case 2: pop_screen(s, 0); graphic_detail_open(s); break;   /* state 5 (detail) */
     case 3: pop_screen(s, 0); audio_open(s); break;            /* state 6 (detail) */
-    case 4: snprintf(s->note, sizeof s->note, "Control Configuration (state 7, 0x100093a0) is not in the port"); break;
+    case 4: pop_screen(s, 0); cc_open(s); break;               /* state 7 (igmenu) */
     case 10: snprintf(s->note, sizeof s->note, "Credits (state 9, 0x10032790) are not in the port"); break;
     case 11: snprintf(s->note, sizeof s->note, "Modem Setup (state 3, 0x100379a0) is not in the port"); break;
     }
@@ -1721,6 +2643,156 @@ static int pg_key(shell *s, int key)
     s->key_ptr = 1;
     return 1;
 }
+/* ---- igmenu: OPTIONS' Control Configuration (state 7): I76SHELL.DLL 0x100093a0 opens it, 0x10009630 is its frame;
+ * the lines, INPUT.MAP read and written and a press made a binding are ctlcfg.c's. DATABASE 16 with each line's text
+ * in font 68 (0x1003e200 with 0x10068c08); the buttons 0x1005e650: CANCEL 0 (490..630), CALIBRATE 1 (9..147),
+ * RESTORE 2 (168..308), DONE 3 (330..470), all at y 450..469 and hit x0 < x < x1, y0 < y < y1 (0x10034c60) ---- */
+static uint8_t *cc_file(shell *s, const char *name, size_t *len)
+{
+    /* the save folder's (where the page writes it), else the game folder's */
+    char path[1200];
+    if (s->folder_kind >= 0) {
+        ctlcfg_path(s->folder, name, path, sizeof path);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            uint8_t *d = NULL;
+            long n = 0;
+            if (!fseek(f, 0, SEEK_END) && (n = ftell(f)) >= 0 && !fseek(f, 0, SEEK_SET) && (d = malloc((size_t)n + 1))) {
+                if (fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); d = NULL; }
+                else { d[n] = 0; *len = (size_t)n; }
+            }
+            fclose(f);
+            if (d) return d;
+        }
+    }
+    return i76fs_read(s->fs, name, len);
+}
+static int cc_save(shell *s, const char *name, const void *d, size_t len)
+{
+    char path[1200];
+    if (s->folder_kind < 0) return -1;
+    ctlcfg_path(s->folder, name, path, sizeof path);
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    int r = fwrite(d, 1, len, f) == len ? 0 : -1;
+    return fclose(f) || r ? -1 : 0;
+}
+/* 0x10009cb0 on a file; input.map missing: CopyFileA(keyboard.map - joystick.map with a joystick -, input.map) */
+static void cc_load(shell *s, const char *name)
+{
+    size_t len = 0;
+    uint8_t *d = cc_file(s, name, &len);
+    if (!d && !strcmp(name, "input.map")) {
+        d = cc_file(s, (s->cc->devices & 0x4000) ? "joystick.map" : "keyboard.map", &len);
+        if (d) cc_save(s, "input.map", d, len);
+    }
+    if (d && !ctlcfg_read(s->cc, (const char *)d, len)) snprintf(s->note, sizeof s->note, "%s", s->cc->err);
+    else if (s->cc->err[0]) snprintf(s->note, sizeof s->note, "%s", s->cc->err);
+    free(d);
+}
+/* the picture again (0x1003de70(16)) and every line's text, the lines' rectangles made (0x100093a0, 0x1000b3ba) */
+static void cc_draw(shell *s)
+{
+    if (load_picture(s, 16)) snprintf(s->note, sizeof s->note, "DATABASE.MW2: entry 16 does not load");
+    ctlcfg_layout(s->cc, font_h(s->font68, s->font68len) + 5);
+    for (int i = 0; i < CC_LINES; i++)
+        if (ctlcfg_shown(i)) text_in(s, s->font68, s->font68len, ctlcfg_text_x(i), s->cc->line[i].y0, s->cc->line[i].text);
+}
+static void cc_open(shell *s)
+{
+    push_screen(s);
+    s->screen = SHELL_CONTROLS;
+    if (!s->cc) s->cc = malloc(sizeof *s->cc);
+    if (!s->cc) { pop_screen(s, 0); options_open(s); return; }
+    ctlcfg_reset(s->cc, s->joystick);
+    s->cc_capture = 0;
+    cc_load(s, "input.map");
+    cc_draw(s);
+}
+/* back to OPTIONS (0x10063794 = 1, 0x1008ea10 = 0; the list freed and the screen put back, 0x10009a08) */
+static void cc_close(shell *s)
+{
+    s->cc_capture = 0;
+    pop_screen(s, 0);
+    options_open(s);
+}
+static int cc_frame(shell *s)
+{
+    ctlcfg *c = s->cc;
+    if (s->cc_capture) {
+        /* 0x1000c160's wait: a key first, then the mouse's left, right and middle buttons, then the joystick */
+        int kind = -1, ch = 0, lk = 0;
+        for (int i = 0; i < s->nev && kind < 0; i++) if (s->ev_kind[i] == INPUT_KEYBOARD) { kind = INPUT_KEYBOARD; ch = s->ev_ch[i]; }
+        if (kind < 0 && s->state == 1) { kind = INPUT_MOUSE; ch = 0; }
+        for (int i = 0; i < s->nev && kind < 0; i++) if (s->ev_kind[i] == INPUT_MOUSE) { kind = INPUT_MOUSE; ch = s->ev_ch[i]; }
+        for (int i = 0; i < s->nev && kind < 0; i++) if (s->ev_kind[i] >= INPUT_JOYSTICK1) { kind = s->ev_kind[i]; ch = s->ev_ch[i]; }
+        if (kind < 0) return SHELL_RUN;
+        char buf[16];
+        const char *name = ctlcfg_press_name(c, kind, ch, &lk, buf);
+        if (!name && kind != INPUT_KEYBOARD) return SHELL_RUN;   /* (the loop goes on) */
+        s->cc_capture = 0;
+        if (name) ctlcfg_bind(c, name, lk);   /* 0x1000b180 (a key with no scan code: 0x1000c160 answers 0) */
+        cc_draw(s);
+        return SHELL_RUN;
+    }
+    if (s->state == 1) {
+        static const short btn[4][4] = { { 490, 630, 450, 469 }, { 9, 147, 450, 469 }, { 168, 308, 450, 469 }, { 330, 470, 450, 469 } };
+        int b = -1;
+        for (int k = 0; k < 4 && b < 0; k++)
+            if (btn[k][0] < s->mx && s->mx < btn[k][1] && btn[k][2] < s->my && s->my < btn[k][3]) b = k;
+        if (b == 0) { cc_close(s); return SHELL_RUN; }   /* CANCEL */
+        if (b == 1) { snprintf(s->note, sizeof s->note, "CALIBRATE starts Windows' joystick control panel (control.exe joy.cpl): not in the port"); return SHELL_RUN; }
+        if (b == 2) {   /* RESTORE (0x1000a510): keyboard.map, or joystick.map with a joystick */
+            int n = c->lineno;
+            ctlcfg_reset(c, s->joystick);
+            c->lineno = n;
+            cc_load(s, (c->devices & 0x4000) ? "joystick.map" : "keyboard.map");
+            cc_draw(s);
+            return SHELL_RUN;
+        }
+        if (b == 3) {   /* DONE: 0x1000a6c0 writes input.map (input.def appended), then OPTIONS */
+            size_t dl = 0, len = 0;
+            uint8_t *def = i76fs_read(s->fs, "input.def", &dl);
+            char *map = ctlcfg_write(c, (const char *)def, def ? dl : 0, &len);
+            if (!map || cc_save(s, "input.map", map, len)) snprintf(s->note, sizeof s->note, "input.map cannot be written in %.100s", s->folder);
+            free(map);
+            free(def);
+            cc_close(s);
+            return SHELL_RUN;
+        }
+        c->cur = ctlcfg_hit(c, s->mx, s->my);
+        /* 0x1000c020: a list of the devices' channels to pick from (0x1000af20, 0x1000f5e0, 0x1000b4d0) - not rebuilt */
+        if (c->cur >= 0) snprintf(s->note, sizeof s->note, "Control Configuration's channel list (0x1000c020) is not in the port: right-click the line and press the key or button");
+        return SHELL_RUN;
+    }
+    for (int i = 0; i < s->nev; i++)
+        if (s->ev_kind[i] == INPUT_MOUSE && s->ev_ch[i] == 2) {
+            /* the right button: the line under the pointer and "Press any key or button..." (0x1000b180 -> 0x1000c160,
+             * 0x1000f860: DATABASE 36's frame 0x11 at (0xb3, 0xc2), the line in font 69 at (0xc7, 0xe6)) */
+            c->cur = ctlcfg_hit(c, s->mx, s->my);
+            if (c->cur < 0) break;
+            shp_draw(s->pix, s->dlg, s->dlglen, 0x11, 0xb3, 0xc2);
+            text(s, 0xc7, 0xe6, "Press any key or button...");
+            fill(s, 0xb9, 0x11e, 0x11a, 6, 0x0f);
+            fill(s, 0x1cd, 0xc8, 6, 0x5c, 0x0f);
+            s->cc_capture = 1;
+            break;
+        }
+    return SHELL_RUN;
+}
+/* Esc (0x10038640 == 3): OPTIONS, nothing written; while it waits for a press Esc is the press ("*Esc": no binding) */
+static int cc_key(shell *s, int key)
+{
+    if (s->screen != SHELL_CONTROLS || s->modal) return 0;
+    if (key == SHELL_KEY_ESC && !s->cc_capture) cc_close(s);
+    return 1;
+}
+void shell_control(shell *s, int kind, int channel)
+{
+    if (s->nev < 8) { s->ev_kind[s->nev] = kind; s->ev_ch[s->nev] = channel; s->nev++; }
+}
+void shell_set_joystick(shell *s, int present) { s->joystick = present != 0; }
+
 /* the options as the game reads them at the start of a mission (I76.EXE 0x44d660: the record, 0x5e14d0, 0x5e14de) */
 void shell_audio(const shell *s, uint8_t audio[6]) { memcpy(audio, s->plyr.audio, 6); }
 
@@ -1815,7 +2887,11 @@ static int bm_load(shell *s, const bm_entry *e)
         trip_part *q = &s->part[s->npart++];
         snprintf(q->name, sizeof q->name, "%s", t.part[i].name);
         q->type = t.part[i].type; q->where = t.part[i].where; q->cond = t.part[i].cond; q->full = t.part[i].full; q->slot = t.part[i].slot;
+        snprintf(q->code, sizeof q->code, "%s", t.part[i].code);   /* carry */
     }
+    memcpy(s->armour, t.armour, sizeof s->armour);                 /* carry */
+    memcpy(s->chassis, t.chassis, sizeof s->chassis);
+    s->nvan = 0;
     s->trip = e->mission;
     s->outcome = e->outcome;
     s->mode = 2;
@@ -1827,10 +2903,7 @@ static int bm_load(shell *s, const bm_entry *e)
     snprintf(s->vehicle, sizeof s->vehicle, "vehscn.vcf");
     plyr_write(s);
     snprintf(s->note, sizeof s->note, "bookmark %s loaded: scene %d", e->file, e->outcome == 1 ? e->mission + 1 : e->mission);
-    if (e->mission == 16 && e->outcome == 1) {
-        write_car(s);
-        return launch(s);
-    }
+    if (e->mission == 16 && e->outcome == 1) { car_choice(s); return SHELL_RUN; }   /* carry: 0xc00d */
     if (s->salvage_off || e->mission == 12) { notice_screen(s); return SHELL_RUN; }
     salvage_screen(s);
     return SHELL_RUN;
@@ -2143,6 +3216,48 @@ static void ms_left_draw(shell *s)
     for (int k = 1; k < s->ms_nslot; k++) text(s, 0x14, 0x152 + (k - 1) * ms_line(s), s->slot[k].name);
 }
 
+/* fidshell: user.mel (0x1002c470 reads it at the set-up's start, 0x1002c3b0 writes it when the set-up is left by any
+ * button but CANCEL - 0x10015405: in an instant melee the driver's name is slot 0's first): 80 bytes - u32 the list
+ * entry (0x1006cbe4), u32 the player's car (the record's +0x38), u32 its variant (0x1006c79c -> slot 0), u32 the
+ * slots (0x1008a524 - set back to 0 by 0x10012ef4 after reading), char[32] the entry's name (0x1006c7c0), char[32]
+ * the driver (0x1008a500); the reader also copies the string at +0x34 to 0x1006c750 (the network set-ups' name,
+ * 0x100298b8 - not used by the port). Kept in the save folder (bookmark.h), like I76PLYR.DEF. 0: read */
+static int mel_read(shell *s, int *car, int *variant)
+{
+    char path[1100];
+    uint8_t b[80];
+    if (s->folder_kind < 0) return -1;
+    ctlcfg_path(s->folder, "user.mel", path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    size_t n = fread(b, 1, sizeof b, f);
+    fclose(f);
+    if (n != sizeof b) return -1;
+    s->ms_map = (int)rd32(b);
+    *car = (int)rd32(b + 4);
+    *variant = (int)rd32(b + 8);
+    snprintf(s->driver, sizeof s->driver, "%.31s", (const char *)b + 0x30);
+    return 0;
+}
+static void mel_write(shell *s)
+{
+    char path[1100];
+    uint8_t b[80];
+    memset(b, 0, sizeof b);
+    if (s->folder_kind < 0) return;
+    wr32le(b, (uint32_t)s->ms_map);
+    wr32le(b + 4, (uint32_t)s->slot[0].car);
+    wr32le(b + 8, (uint32_t)s->slot[0].variant);
+    wr32le(b + 0xc, (uint32_t)s->ms_nslot);
+    snprintf((char *)b + 0x10, 32, "%s", s->ms_scen ? melee_scen[s->ms_map][0] : melee_maps[s->ms_map][0]);
+    snprintf((char *)b + 0x30, 32, "%s", s->ms_scen ? s->driver : s->slot[0].name);
+    ctlcfg_path(s->folder, "user.mel", path, sizeof path);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(b, 1, sizeof b, f);
+    fclose(f);
+}
+
 static void melee_setup(shell *s, int scenario)
 {
     s->screen = SHELL_MELEE_SETUP;
@@ -2150,11 +3265,14 @@ static void melee_setup(shell *s, int scenario)
     s->key_ptr = 0;
     s->ms_scen = scenario;
     s->mode = scenario ? 4 : 3;                        /* block +0x20 */
-    if (!s->ms_init) {
-        /* 0x10012d90 without user.mel: the player "Unnamed", the first map, variant 1, car 0 (block +0x38); 0x10015520:
-         * I76CAR.DEF's cars (u32 count, 28-byte records, the name at +0xc); 0x100160f0: the names, two slots */
+    {   /* fidshell: 0x10012d90 runs at every entry (INSTANT MELEE, SCENARIO, after a melee mission, CANCEL ...) */
+        /* 0x10012d90: user.mel (0x1002c470), else the player "Unnamed", the first map, variant 1, car 0 (block +0x38);
+         * 0x10015520: I76CAR.DEF's cars (u32 count, 28-byte records, the name at +0xc); 0x100160f0: the names, two
+         * slots */
         s->ms_init = 1;
         snprintf(s->driver, sizeof s->driver, "Unnamed");
+        int mel_car = 0, mel_var = 1;
+        if (mel_read(s, &mel_car, &mel_var)) s->ms_map = 0;
         size_t n = 0;
         uint8_t *d = i76fs_read(s->fs, "i76car.def", &n);
         s->ncars = 0;
@@ -2166,12 +3284,12 @@ static void melee_setup(shell *s, int scenario)
         for (int i = 0; i < 53; i++) s->names[i] = i;
         s->ms_nslot = 2;
         s->ms_sel = 0;
-        s->slot[0].car = 0;
-        s->slot[0].variant = 1;
+        s->slot[0].car = mel_car >= 0 && mel_car < s->ncars ? mel_car : 0;
+        s->slot[0].variant = mel_var;
         snprintf(s->slot[0].name, sizeof s->slot[0].name, "%s", s->driver);
         ms_new_slot(s, 1);
     }
-    if (s->ms_map >= ms_count(s)) s->ms_map = 0;
+    if (s->ms_map >= ms_count(s) || s->ms_map < 0) s->ms_map = 0;
     s->ms_scroll = 0;
     if (load_picture(s, scenario ? 0x19 : 0x18)) snprintf(s->note, sizeof s->note, "DATABASE.MW2: the melee set-up does not load");
     ms_left_draw(s);
@@ -2198,6 +3316,7 @@ static int melee_start(shell *s)
     s->mode = s->ms_scen ? 4 : 3;
     ms_model(s, 0, s->melee_model, sizeof s->melee_model);   /* block +0x2e */
     s->port_list = 0;
+    mel_write(s);   /* fidshell: 0x1001544f */
     return launch(s);
 }
 
@@ -2361,9 +3480,12 @@ void shell_free(shell *s)
     free(s->shp);
     free(s->font);
     free(s->dlg);
+    free(s->choice);   /* carry */
+    free(s->rtime);    /* fidshell */
     free(s->font71);
     free(s->font70);
     free(s->font68);
+    free(s->cc);   /* igmenu */
     for (int i = 0; i < 3; i++) free(s->bars[i]);
     free(s->car);
     free(s->trip4);
@@ -2455,6 +3577,7 @@ void shell_key(shell *s, int key)
         return;
     }
     if (pg_key(s, key)) return;   /* detail */
+    if (cc_key(s, key)) return;   /* igmenu */
     if (shell3_key(s, key)) return;
     if (s->screen == SHELL_MAIN_MENU) {
         if (key == SHELL_KEY_ESC) { s->kx = 0; s->ky = 0; s->key_ptr = 1; s->key_press = 1; return; }
@@ -2512,6 +3635,7 @@ int shell_frame(shell *s)
     else if (s->key_press == 2) { down = 0; s->key_press = 0; }
     s->state = down ? (s->was_down ? 2 : 1) : 0;
     s->was_down = down;
+    if (s->screen != SHELL_CONTROLS) s->nev = 0;   /* igmenu: presses count only on Control Configuration */
     if (s->modal) {   /* a dialog's own loop (0x1000fe00 / 0x1000fb10) */
         int kind = s->modal, r = modal_frame(s);
         if (r < 0) return SHELL_RUN;
@@ -2535,11 +3659,13 @@ int shell_frame(shell *s)
     }
     if (s->screen == SHELL_REPAIR) return repair_frame(s);
     if (s->screen == SHELL_NOTICE) return notice_frame(s);
+    if (s->screen == SHELL_CAR_CHOICE) return car_choice_frame(s);   /* carry */
     /* shell3 */
     if (s->screen == SHELL_OPTIONS) return options_frame(s);
     if (s->screen == SHELL_PLAY_OPTIONS) return play_options_frame(s);
     if (s->screen == SHELL_EXIT_ASK) return exit_ask_frame(s);
     if (s->screen == SHELL_GRAPHIC_DETAIL || s->screen == SHELL_AUDIO) return pg_frame(s);   /* detail */
+    if (s->screen == SHELL_CONTROLS) { int r = cc_frame(s); s->nev = 0; return r; }          /* igmenu */
     if (s->screen == SHELL_LOAD_BOOKMARK) return load_bm_frame(s);
     if (s->screen == SHELL_SAVE_BOOKMARK) return save_bm_frame(s);
     if (s->screen == SHELL_MELEE_SETUP) return melee_setup_frame(s);
@@ -2619,7 +3745,7 @@ int shell_script(shell *s, const char *script, void (*shot)(void *ctx, shell *s)
     while (p && *p) {
         while (*p == ' ') p++;
         if (!*p) break;
-        if (r != SHELL_RUN && !(r == SHELL_LAUNCH && !strncmp(p, "o:", 2))) break;   /* "o:n" goes on past a launch */
+        if (r != SHELL_RUN && !(r == SHELL_LAUNCH && (!strncmp(p, "o:", 2) || !strncmp(p, "v:", 2)))) break;   /* "o:n" (and carry's "v:") go on past a launch */
         int x = 0, y = 0, n = 0, frames = 1;
         char key[16] = "";
         if (sscanf(p, "m:%d,%d", &x, &y) == 2) shell_pointer(s, x, y, 0);
@@ -2636,7 +3762,22 @@ int shell_script(shell *s, const char *script, void (*shot)(void *ctx, shell *s)
             for (const char *c = p + 2; *c && *c != ' '; c++) shell_char(s, *c == '~' ? ' ' : *c);
         }
         else if (sscanf(p, "o:%d", &n) == 1) { r = shell_mission_ended(s, n); frames = 0; }   /* a mission ended */
+        else if (!strncmp(p, "v:", 2)) {   /* carry: a file as the game's vehscn.vsf (what I76.EXE wrote after a mission) */
+            char path[512];
+            size_t k = 0, len = 0;
+            for (const char *q = p + 2; *q && *q != ' ' && k + 1 < sizeof path; q++) path[k++] = *q;
+            path[k] = 0;
+            FILE *f = fopen(path, "rb");
+            uint8_t *d = f ? malloc(1 << 16) : NULL;
+            if (d) len = fread(d, 1, 1 << 16, f);
+            if (f) fclose(f);
+            if (d && len) i76fs_put(s->fs, "vehscn.vsf", d, len);
+            free(d);
+            frames = 0;
+        }
         else if (*p == 'p') { frames = 0; if (shot) shot(ctx, s); }
+        else if (sscanf(p, "r:%d,%d", &x, &y) == 2) { shell_pointer(s, x, y, 0); shell_control(s, INPUT_MOUSE, 2); }   /* igmenu: a right click */
+        else if (sscanf(p, "kc:%d", &n) == 1) shell_control(s, INPUT_KEYBOARD, n);   /* igmenu: a key by its channel (input.h) */
         for (int k = 0; k < frames && r == SHELL_RUN; k++) r = shell_frame(s);
         while (*p && *p != ' ') p++;
     }

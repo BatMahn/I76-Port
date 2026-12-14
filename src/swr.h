@@ -72,9 +72,10 @@ void swr_sprite(swr_target *t, float x0, float y0, float x1, float y1, const tex
  * index already there] (the TBL's row 255 is the identity, so texel 255 leaves the pixel) */
 void swr_sprite_tbl(swr_target *t, float x0, float y0, float x1, float y1, float iz, const tex_image *tex, const uint8_t *pal,
                     const uint8_t *tbl);
-/* scene.c's depth buckets (bucket.h): while on, a pixel last written by the ground (swr_paint.ground) takes whatever
- * is painted over it without the depth test, as I76.EXE's buckets, painted far to near without a depth buffer
- * (0x48d820), would; the rest is depth tested as before */
+/* scene.c's depth buckets (bucket.h): while on, nothing is depth tested - every polygon is painted over whatever is
+ * there, as I76.EXE's buckets, painted far to near without a depth buffer (0x48d820), are (fidrender: before, the
+ * depth buffer still decided between records). The depth and layer planes are still written for what is drawn
+ * after the buckets */
 void swr_painter(int on);
 /* perf: the band under the sky (scene.c, 0x4080d0) - for each pixel v = ax (x + 0.5) + ay (y + 0.5) + a0; where
  * bottom < v < top and nothing with depth has been drawn, the colour index through lum's row of (v - top) / scale;

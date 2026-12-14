@@ -30,11 +30,16 @@
  * The WRLD tracks of the retail missions: T01 - T12 are 2 - 13, T13 3, T14 5, T15 2, T16 14, T17 4; A01 7; S01, S02,
  * S06 1 (the data track - no music), S03 3, S04 4, S05 5, S07 7; the melee maps 1 - 15.
  *
- * The port's folder (FOLDER_SETUP.md): "music" in the game folder, TrackNN.wav (NN = the CD's track number, 02 the
- * first song; any case; "Track2.wav" too). The disc's last track is the highest number found; a number with no file
- * (the data track 01, or one not ripped) cannot be started (as MCI cannot play the data track) and is skipped when a
- * run of tracks reaches it. WAV only: PCM 8, 16, 24 or 32 bits, mono or stereo, any rate up to 384,000 (a CD rip is 16-bit stereo
- * at 44,100 Hz), resampled to the mix by averaging (or holding, upward).
+ * The port's folder (FOLDER_SETUP.md): "music" in the game folder, TrackNN.wav, .flac, .ogg or .mp3 (NN = the CD's
+ * track number, 02 the first song; any case; "Track2.wav" too; a track found in several takes WAV, then FLAC, OGG,
+ * MP3). The disc's last track is the highest number found; a number with no file (the data track 01, or one not
+ * ripped) cannot be started (as MCI cannot play the data track) and is skipped when a run of tracks reaches it. A WAV
+ * of PCM 8, 16, 24 or 32 bits is read here; FLAC, OGG Vorbis, MP3 and any other WAV (float, ADPCM, ...) are decoded by
+ * miniaudio (musicdec.h) to 16 bits. Mono or stereo (more channels: the first two), any rate up to 384,000 (a CD rip
+ * is 16-bit stereo at 44,100 Hz), resampled to the mix's rate by resamp.c's windowed sinc (audioqa; it averaged before:
+ * 31 dB THD+N for a 1 kHz tone from 48,000, and a 15 kHz tone in a 44,100 rip came out at -6 dB folded to 7 kHz in the
+ * 22,050 mix - now 88 dB and -90 dB). A run of tracks passing to one at another rate restarts the filter (about 4 ms
+ * at the joint fade through silence; tracks on a CD start and end in silence).
  */
 #ifndef I76_MUSIC_H
 #define I76_MUSIC_H
@@ -45,7 +50,7 @@ enum { MUSIC_OPEN = 1, MUSIC_STOPPED, MUSIC_PLAYING, MUSIC_PAUSED, MUSIC_NONE };
 
 typedef struct music music;
 
-/* the folder of tracks (opened by the folder's path); NULL when it does not exist or holds no TrackNN.wav */
+/* the folder of tracks (opened by the folder's path); NULL when it does not exist or holds no TrackNN.wav, .flac, .ogg or .mp3 */
 music *music_open(const char *dir);
 /* the "music" folder inside the game folder, found whatever its case */
 music *music_open_game(const char *gamedir);

@@ -1,5 +1,607 @@
 # Changelog
 
+## 0.18.0 - the computer drivers fight as the original's do; the picture without a depth buffer
+
+Toward 100 % of the original. Still a very early work in progress (README).
+
+- The drivers' clear line before firing (0x413570: every structure class, sphere + 3, shape grown by 3) and every
+  car's radar target (0x420170; a car has a radar exactly when its .VDF has a class-34 part) are in. Turrets on
+  computer cars now track their targets and their radar missiles home: the enemies hit about twice as hard.
+- The picture is painted as the original paints it: no depth buffer while the buckets paint, the bucket links
+  (a car's faces drawn in the face tree of the structure it touches), junction plates drawn as ground, headlight
+  masks brightening the ground through 0x5af150, the guns' detail levels, guns thrown off wrecks, effects' and muzzle
+  flashes' night lights, radar frame 30, the mirror and radar camera filing objects as 0x424550 does.
+- The build and repair form: the weapons and droppers boxes, the tires / weapons / specials pickers, taking parts
+  off, the repair order and REPAIR TIME bar, DONE's turret checks; the car written for the game carries fitted
+  weapons and specials; user.mel for the melee set-up.
+- Headless runs re-tuned for the harder enemies: 22 of 24 win. T03, T12, T15, S02 with the mission's own car;
+  T07, T10, T11, T13, T14, T17, S01, S03, S04, S05 only with turret salvage put on the player's car by the test
+  harness (marked LAST RESORT in the scripts - the game is unchanged). S06 and S07 are not won.
+
+## fidshell - the build and repair form's boxes and pickers, the repair order, user.mel
+
+- **The form's weapons and droppers boxes** (0x10006c20, 0x10006110, 0x10036fc0, 0x10006320, 0x100063e0): the labels
+  "#n Fwd / Top / Rear / Dropper" from the car's .VDF hardpoints (HLOC type and side), "Hand" / ".45 CAL", and the
+  weapon on each mount; the weapons box's and droppers' places as 0x10005ca0 makes them.
+- **The pickers**: tires (0x10007930), weapons and droppers (0x10007590) through the scrolled list 0x1000f5e0 /
+  0x1000dc30 (frames 10 / 8 of DATABASE 36, the screen kept at opening, the arrows), the specials (0x1000f310 /
+  0x1000f0b0); a press left of a weapons, droppers or SPCL. line's arrow takes its part off (0x100043d0's cases 1 - 3,
+  a dropper keeping its +0x10 as the original does). The car handed over is written from the lines: WEPN {mount, .GDF}
+  and SPEC chunks, the wheel sets' .WDF names.
+- **The repair order** in the order the parts went in (0x1005c904), its arrows and line presses (0x10007040: a part
+  back to the van) and the REPAIR TIME bar (0x10010e70: DATABASE 63, the shown lines' times, at most 32, halved).
+- DONE's turret checks (0x10007d70: notes 26 / 28). A weapon's catalogue type is the original's (0x489930: 9 hand guns,
+  8 droppers, 7 the rest; turrets by GDFC index); a weapon part's slot is its mount. The form's vehicle name is not a
+  press in a T.R.I.P. (0x10005d52); press 6 does nothing.
+- **user.mel** (0x1002c470 / 0x1002c3b0) read at every entry to the melee set-up (which starts over each time, as
+  0x10012d90 does) and written by ENTER AREA, in the save folder.
+- Read, not rebuilt (ASSUMPTIONS / DECOMP): the total weight 0x100065e0, the car's damage picture 0x100114d0,
+  Control Configuration's channel list 0x1000c020 / 0x1000af20; the repair limit 0x1006b328 is 0 in a T.R.I.P. that
+  has not been to the melee set-up (kept at 32 by the port, to be checked).
+- Verified: `i76shot -shell` pictures of the form (weapons box on vppt01: #1 Top 30cal mg, #2 Top firerite rkt, #1
+  Rear 30cal mg, #1 Dropper oil slick), the tires / weapons / specials pickers, a weapon moved and DONE -> T02 loads
+  "[0] oil slick [1] 30cal mg [2] firerite rkt" (i76sim shell); a made vehscn.vsf (damaged parts): SELECT REPAIRS in
+  click order, the REPAIR TIME bar, a repair order press; user.mel written (80 bytes) and read back (Air Base).
+  scripts/*.sh outputs and T01's objective 1 (165.93 s) byte-identical to the baseline; make check: twelve
+  "interpreter errors: 0".
+
+## fidrender - the picture without a depth buffer, the bucket links, the original's mirror, masks and guns
+
+The rendering rows of ASSUMPTIONS.md burnt down against the disassembly (docs/DECOMP.md "The picture without a depth
+buffer"). Pictures only: every `scripts/*.sh` output and T01's objective 1 (165.93 s) are byte-identical to 0.18.0-pre.
+
+- **No depth buffer** (`swr.c`): while the buckets paint nothing is depth tested - every record over what is there,
+  far to near, as 0x48d820 does. Before, the depth buffer still decided between records.
+- **The bucket links** (`bucket.c`, `scene.c`, a hook in `col.c`): 0x48d530 / 0x48d400 / 0x48d820 - a mover whose
+  reach overlaps a fixed object's in the broad phase (0x469db0) joins that object's group (20 groups of 8, a table of
+  20); its record is not filed, its faces go into the fixed object's face tree at the group's level (0x4356f0), and
+  the group's record is painted in the nearest of its own and its members' buckets (filed again, 0x48d8f6, with the
+  original's key / index mix). A group whose object is out of view is dropped (0x424fd7).
+- **Junction plates** (`scene.c`): an OBJ of class 80, 82 or 83 is not a world object but its first part on the ground
+  list (0x494316), drawn as a road polygon by 0x491650 - a car on a junction was painted under the plate.
+- **Effects as 0x48cef0 draws them** (`scene_draw_facing`, `fx.c`): level 0, every corner at shade 0.9, faces in
+  order. **Flame streams** into the buckets (type 8, nearest corner: 0x46d3d0; `flame_set_sink`). **Muzzle flashes**
+  in their car's face tree (`scene_draw_attached`; they are children of the gun, 0x493300).
+- **Headlight masks as 0x48cd80 draws them**: faces in order, turned-away ones left out, shade 0.85, kind 0xc4 -
+  0x4424e0 through 0x5af150, 0x43b690's sixteen brightening rows (`shadow_bright`), so the beams brighten what they
+  fall on instead of the TBL's wash.
+- **The 3D dashboard** (`dash.c`, `scene_tree_begin` / `_end`): all its faces in one face tree, painted with no depth
+  test (0x435be0).
+- **The mirror and the radar camera** (`scene_draw_side`): their objects as 0x424550 files them - no shadows,
+  headlight masks or ground scatter; the mirror's option 2 clears to 0xea as option 1 does; the radar camera fills its
+  greys first and paints only the objects, effects and smoke (0x4210b0 draws no terrain, roads or sky).
+- **The radar's frame 30** (`hud.c`): alone while the radar is off (flag 1 clear or 4), and for the sweep's frame with
+  flag 2 (0x4208f0) - neither state is reached by the player's radar in the port yet.
+- **The fixed guns' detail levels** (`gunmodel.c`, `scene_object_model_levels`): GGEO groups 0 - 2 for levels 0 - 2,
+  level 3 = level 2 (0x493c90 under a class-0x32 parent).
+- **Guns thrown off wrecks** (`debris.c` gun_off, `gunmodel_note`): 0x42c580's case 1 - the first weapon component
+  from 10 + rand() % 6 on, its gun's models off the car as a piece at 15 along its place (one rand() as before).
+- **Night lights**: every effect a point light of 20 (0x4540d0), a muzzle flash one of 25 (0x454940).
+
+Verified: the six regression scripts and T01 compared byte for byte with the 0.18.0-pre binary; `make check` twelve
+"interpreter errors: 0"; before / after frames of T01 (town, fight, flamer, cockpit with both mirror modes), T06 by night
+(muzzle flashes, masks) and M01 (wrecks) looked at; `scripts/perfbench.sh` within a few percent of before.
+
+## rt1 - T03, T07, T10 and T11 re-tuned for the clear line and the radar targets
+
+The headless runs of T03, T07, T10 and T11 re-tuned for aiclear2's drivers' clear line (0x413570) and the computer cars'
+radar targets (0x420170), at 30 frames a second. Harness (scripts) only: no game code and no i76sim code changed. All
+four win; T07, T10 and T11 only with the player's 25mm cannon slot given a heavy turret cannon (`-gdf 3 tcheavy.gdf
+-turretat 8`, a T.R.I.P. car's salvage) - a LAST RESORT, flagged in each script block: the stock Piranha's fixed guns
+hit too little of the turning police and cannot reach the helicopters (each block says what was tried). T01's
+objective 1 stays at 165.93 s; T02, T04, T05, T06, T08 and T09 still win (T12 / T13 lose as on the baseline).
+
+| run | before (baseline) | now | what changed |
+|---|---|---|---|
+| T03 | lost 330.5 s (the attack driver held in the ditch by enemy1 / enemy3; died on its roof) | won 622.9 s (obj 2 225.5, obj 1 299.5, obj 3 607.9) | the keys' gunner takes enemy1 / enemy3 from 61 s (25, lead 175, -aimtest), then the chase again; stock car |
+| T07 | lost 212.5 s | won 351.0 s (obj 2 226.1, obj 1 327.2) | + `-gdf 3 tcheavy.gdf -turretat 8` (the rest as before); tcheavy wins with the gunner at 20 - 40, released at 4 - 6 |
+| T10 | lost 60.0 s (at the roadblock) | won 505.0 s (obj 1 100.6, obj 2 236.0, obj 3 501.0) | stages: cop1 / cop3 at 80 on road 2, cop4 / cop5 / cop2 at the roadblock from 100, then road 5 at 25 - 30; + tcheavy turret |
+| T11 | lost 121.3 s (the helicopters' missiles) | won 733.1 s (obj 1 546.4, obj 2 725.1) | wait on the first bridge 60 - 150 s while a tcheavy turret downs the helicopters; route at 30 from the riverbed's (3412, 48033); after the ramp south by road 0's valley (z 46860) and north at x 3860 instead of past the guns on z 47115 |
+
+T11's win is narrow (the route at 25, 28, 32 or 35 instead of 30 loses); the others won at neighbouring settings too.
+
+## rt2 - T12, T13, T14, T15 and T17 re-tuned for aiclear2
+
+Harness only (`scripts/missions_t09_t13.sh` T12 / T13, `scripts/missions_t14_t17.sh` T14 / T15 / T17); no game or
+i76sim code changed. All five win at 30 fps; the other runs in the two scripts are as they were (T09, T16, A01 win;
+T10, T11 lose, as on the baseline). T01's objective 1 stays at 165.93 s. Each script block says why it changed.
+
+- **T12** (mission's car and loadout): won at 316.07 s (objectives 244.80, 278.00, 297.93, 314.07). The compound's
+  turrets (gun1 sp1turr, fire, 120 a hit; gun2 c3turr, 150) killed the car at 314.5 s with Disco alive. Read from the
+  script (docs/DECOMP.md "T12's turrets and Disco"): the turrets wake 15 s after the copter dies (or when one is shot),
+  and Disco only comes into play when the copter dies. So the garage door is shot out first, the copter 15 s after
+  objective 1, then Disco is met by the gate, out of the turrets' reach (gunner leading 150, holding fire while a
+  structure is in the line), and the car runs straight back up road 6 over the ramp.
+- **T15** (mission's car and loadout): won at 227.77 s (objective 222.77). The raiders' cars chasing it (7.62 turrets,
+  24 a hit) killed it at 220.7 s; the route is driven at 45 instead of 25 (42, 45, 46, 50 win; at 30, 35, 44, 48, 55
+  the car died, at 40 it stuck on the far side of the canyon).
+- **T13, T14, T17 - LAST RESORT, other weapons on the player's car** (a T.R.I.P. car's turret salvage, `-gdf` and
+  `-turretat`, as aiclear's T05 / T07 / T10 / T17 had it). The stock Piranha lost every run tried: T13 about 40 gunner
+  settings (best: dead at 755 s, four raiders left), T14 about 40 (the car dead by 31 - 61 s or the van by 26 - 84 s),
+  T17 about 70 (dead at 41 - 107 s; Malocchio killed once).
+  - T13: a heavy turret cannon (tcheavy) in the 25mm cannon's slot on the gunner's mark, aiclear's gunner settings
+    (lead 120, -aimground, closing at 8, cone 0.2), holding 30, firing within 300: won at 413.80 s.
+  - T14: the same turret, firing within 300, nearest mark first; after cop3 / cop2 the car drives at 60 ahead of the
+    van to cop7 / cop6 (they shot the van at 226 - 246 s while the gunner closed at 8 behind it): won at 341.63 s
+    (objectives 50.00, 320.87).
+  - T17: aiclear's salvage command (Cherub missile and heavy cannon turrets, released at 14): won at 239.30 s
+    (Malocchio dead 38.43 s).
+
+## aiclear2 - the drivers' clear line and the other cars' radar targets, as the original has them
+
+The aiclear work (done on 0.16.0) ported onto 0.17.0 and re-read against the disassembly: the drivers' clear line
+before they fire (0x413570) and the radar targets of every car but the player's (0x420170) are in the game. The
+scripts' runs are NOT re-tuned here (that follows separately): of the 24 headless runs 8 win (T02, T04, T05, T06,
+T08, T09, T16, A01) against 23 on 0.17.0 (S05 lost there already). T01's objective 1 stays at 165.93 s.
+
+- **0x413570, the drivers' clear line** (`ai_combat.c` `line_clear`, new `ai.c` `ai_line_object`): the ground test
+  runs from 1.5 above the car's *origin* to 1.5 above the target's bounding-sphere centre (0x4223e0; the port had the
+  target's origin); then every object of the collision lists but classes 1 / 8 / 9 (0x42e570) and the target - not
+  only structure classes 2, 7, 10 - is tested against the point moving from 1.5 above the car's sphere centre to the
+  target's over one frame: its bounding sphere + 3 (0x41370a, 0x46a1d0), then its shape grown by 3 with faces off
+  (0x476610, as 0x4158c0's buildings-ahead test already had it in `ai.c`). `combat_blocked` is left for the harness.
+  docs/DECOMP.md "The drivers' clear line and the other cars' radar targets, landed (aiclear2)".
+- **0x420170, the other cars' radar targets** (`ai_aim.c`, rebuilt in aimtests and held back behind i76sim -radars)
+  runs every frame: a driver's turrets turn to its order target, a class-8 object's to the player's car, and their
+  radar missiles home. It does not depend on the camera, so 0.17.0's far step (far.c) leaves it alone.
+  Only a car whose .VDF has a class-34 part has a radar (0x494790 -> 0x425700 makes the part a class-34 entity;
+  0x41fff0 hangs it on the vehicle's +0x434, which 0x421ba0 reads): `game_entity.has_radar`, set in car_setup. A car
+  without one keeps no radar target (its turrets rest). On the disc only the Armadillo (vdillo1 / varmdilo.vdf) and
+  the trailers lack the part, and no mission uses them, so no run changes from this.
+- **i76sim** (harness): a summary line "computer shooters: clear line asked / refused; trigger pulls, shots, hits,
+  damage dealt"; `-noradars` (without 0x420170; -radars is still taken); `-turretat mask` - the car nearest the
+  gunner's mark is the player's radar target (its turret weapons turn to it, turret.c) and the weapons in mask fire
+  whenever their shot would meet it (combat_sweep, as -aimtest), wherever the nose points; `-turretnames "a,b"` - the
+  turret's mark is the nearest live one of these instead, whatever the keys are doing. With -gdf they give the
+  player's car turret weapons (the salvage a T.R.I.P. car carries by the later missions).
+- **The scripts' runs, unchanged commands** (0.17.0 / the clear line alone, -noradars / both):
+
+  | lost with both | T03, T07, T10 - T15, T17, S01 - S07 (16; S05 was lost on 0.17.0 already) |
+  |---|---|
+  | lost with the clear line alone | T03, T05, S01, S03, S04, S05, S07 |
+  | so lost by the radar targets | T07, T10 - T15, T17, S02, S06 (T05 wins with both, loses with the clear line alone) |
+
+## 0.17.0 - the car carried between missions, guns on cars, the coarse step, better sound
+
+Six pieces of work done side by side and merged (below). Still a very early work in progress (README).
+
+- The T.R.I.P.'s car is carried between missions as the original carries it (vehscn.vsf: component damage, ammunition,
+  field salvage from the mission and from wrecks); the van, repairs and installing engines, suspension and brakes in
+  the build and repair form; the car choice before mission 17; the start-up movies.
+- Every car's fixed guns are drawn (only turrets were); parking lots and aprons are drawn as the original's ground
+  pads, so cars' shadows fall on them; the player's own muzzle flash no longer covers the cockpit view.
+- Cars far from the camera take the original's coarse step (0x473440 / 0x474750).
+- The cockpit's damage diagram follows the components, with its warning voices; the wind sound outside the car; the
+  radar's sounds (and the radar only runs in the cockpit view, as in the original); the mirror's objects-only mode
+  (the default detail preset's) and the mirror in the 2D gauges.
+- Sound: a windowed-sinc music resampler (about 88 dB THD+N instead of 9 - 40), loops played whole as DirectSound plays
+  them, a 32-tap sample interpolator, the device's own output rate, underrun and device-change handling.
+- isKeypress as the original (Esc or a left click while a script asks), the end page after a lost mission (Replay /
+  Reconfigure / Abort / Exit), sounds held under the in-game menu, gamepads plugged in before start-up.
+- Headless runs re-tuned for the coarse step: everything wins but S05 (its bus is shot by a far ambusher; not won).
+- Held back: the drivers' clear line over every structure class (0x413570) and the other cars' radar targets
+  (0x420170) - both rebuilt, but with them seven test runs lose and others need the player's car given turret weapons.
+
+### The car carried between missions: damage, salvage, the van, repairs, parts (carry)
+
+- **The car carried between T.R.I.P. missions** (`src/vsf.c`, `src/vsffile.c`, `src/vsf.h`; `src/shell.c`): after a
+  won T.R.I.P. mission (not T04) the game writes `addon\vehscn.vsf` as I76.EXE does (0x4025ba .. 0x402644: 0x488e60,
+  0x4878b0, 0x4883f0) - the player's engine, suspension, brakes, wheels (a quarter of the hit points: ftol) and
+  weapons (hit points, ammunition, mount), and the mission's field salvage: the .FSI's lines (0x488e60) and what is left
+  of every car not the player's that died (0x488950 from the car's death), each through the mission tiers of 0x489120
+  (table 0x4ea8f0; wheels renamed "wauto_0x"); no SALV after T12. The shell reads it (0x48b420, 0x10020fb0): the
+  parts' conditions (the salvage screen's and the form's bars), the field salvage (0x1001fe10: an .FSI part's condition
+  by rand() % 100). DONE / NEXT MISSION write the shell's own vehscn.vsf (0x10021370, 0x48b540 -> 0x487c90) and the game
+  reads it when it loads the player's car in a T.R.I.P. mission (0x485030 -> 0x487570 / 0x487730 / 0x487810: the
+  components' hit points, the weapons' by mount). NEW TRIP writes one for the new car (0x100017b0).
+- **The van and repairs** (user.rpr, 0x1001c7a0 / 0x1001cc10, kept in memory): parts moved out of field salvage and
+  parts taken off the car stay in the van; SELECT REPAIRS on the build and repair form (0x1000e7d0, 0x1000da90,
+  0x1000ed10: DATABASE 36 frame 6, the six car / van lists, a repair time of at most 32 by 0x1005cbc0's weights) puts
+  damaged parts in repair (R) - a car part leaves the car - and the REPAIR ORDER box lists them (0x100064a0); after the
+  next won mission they come back whole into the van.
+- **Installing parts** on the form: the arrow right of the PARTS box's engine, suspension and brakes lines opens the
+  original's picker (0x1000eb00 / 0x1000d6d0 / 0x1000d4c0: DATABASE 36 frames 0 - 2 with the car and van's parts);
+  the part picked goes into the car, the one it replaces into the van, and the .VCF handed over gets its rows (VCFC
+  +42 / +46 / +50). The PARTS and SPCL. lines show their condition bars (0x10006320).
+- **The car choice before mission 17** (0xc00d: 0x100337c0 / 0x10033880): DATABASE 27 with the highlighted car
+  (DATABASE 64), vcgcourf / vgoonf / vstankf / vhelif.vcf; also after a bookmark of mission 16 won.
+- **The start-up movies** (0x4015cb / 0x40169c): `i76` plays introf01.smk then credf01.smk before the menu (not with
+  `-nomovies` or `-movie`).
+- Bookmarks (.cmp) carry each part's catalogue code, armour and chassis after the parts ("CRY1"; older ones still read).
+- Tools: `shell_script`'s "v:path" (a file as the game's vehscn.vsf); `i76sim` with `I76_VSF_OUT=path` copies the
+  vehscn.vsf a won mission leaves (also without the shell).
+- Verified: T05 won headless (scripts/missions_t02_t05.sh, the mission's own car) leaves a vehscn.vsf of 2,176 bytes
+  (engine 276 / 300, brakes 148, suspension 199, wheels 93 / 99 / 100 / 100, a weapon at 0, 63 salvage records from
+  the .FSI and the wrecks). Put into a shell T.R.I.P. at mission 5 (`i76shot -shell`, "v:"): the salvage screen shows
+  the damage bars and the field salvage; a field-salvage 305ci V-8 moved to the van, installed with the engine picker,
+  the damaged 261ci sent to repair; `i76sim ... shell 3 -shell "...|"` then starts T06 with "305ci v-8 138 kW" and the
+  vsf's engine 300, against "261ci 6 cyl 104 kW" and engine 276 without the repair; after T06 (won) the 261ci is in the
+  van whole. The car choice before T17 shown and launching T17. T01's objective 1 at 165.93 s; T05 still won by the
+  script.
+
+### Sound quality: resampler, loops, DirectSound rules, the audio device (audioqa)
+
+- **Music resampler** (`src/resamp.c`, new; the port's own): a windowed-sinc converter (Kaiser, about 100 dB stop
+  band, 80 taps at the lower rate, no fold-back below its half rate) replaces music.c's averaging. THD+N of -6 dBFS
+  test tones (`build/musictest` + `tools/thdn.py`), into the 22,050 mix: 32 kHz rip 30.8 / 16.0 / 9.1 dB at 1 / 5 /
+  9 kHz before, 87.4 / 87.4 / 87.5 after; 48 kHz 30.9 / 16.6 / 10.7 -> 88.5 / 88.4 / 88.6; 96 kHz 39.5 / 24.9 / 18.4
+  -> 89.7 / 89.8 / 90.2; 44.1 kHz 85.3 -> 88.3 (the 16-bit tones' own limit). A 15 kHz tone in a 44.1 / 48 / 96 kHz
+  rip came out folded into the 22,050 mix at -6.4 / -5.9 / -7.4 dB; now -89.8 / -90.2 / -96.9 dB. The 9 kHz tone's
+  level was -1.9 to -2.4 dB down; now 0.0.
+- **Effects** (`src/snd.c`, `src/sfx.c`), compared with I76.EXE's DirectSound calls (docs/DECOMP.md "The
+  DirectSound set-up"): a looping sample now loops on its whole buffer as DirectSound does (it went from frame n - 2
+  to 0, a frame short: 1 / n sharp and a step at every joint - e.g. eihp 24 instead of the data's 11, vhorn2 114
+  instead of 76, fdmg1 33 instead of 6, in 8-bit steps); a one-shot plays its last frame; SetVolume's whole
+  hundredths of a dB (the table's value truncated, 0x466ea0's ftol). The voices are read through a 32-tap windowed
+  sinc instead of between two frames: the images of an 11,025 Hz sample in the 22,050 mix were -7.8 dB (4 kHz tone),
+  -34 dB (1 kHz); now -66 / -74 dB (`build/sndtest`); a looped tone's THD+N went from -27 dB (the short loop's pitch
+  error) to 45 dB, the 8-bit sample's own limit. The mix rate stays 22,050 (the original's DirectSound primary
+  buffer was 11,025 Hz 8-bit stereo - 0x477c10 / 0x477ff0; ASSUMPTIONS.md says why the port does not copy that).
+  T01 to 405 s (`-release 168 200 -aim 4215 38691 60 -fire "185-195:4"`): 92 clipped samples in 5 seconds (68
+  before), the loudest at 319 s (the diner fight's explosions); hard clipping is kept, as DirectSound's mixer saturates.
+- **Output rate**: `snd_set_output` - the effects mixed at 22,050 and converted, the music from its own rate straight to
+  the output's. A T01 minute at 22,050 and at 44,100 has the same energy in every band to 9 kHz (63.1 / 58.6 / 51.6 /
+  23.5 dB in 0-1, 1-3, 3-6, 6-9 kHz). `i76sim -wavrate n` writes the WAV at n Hz; `-wav` alone is as before.
+- **The game's sound device** (`tools/i76audio.c`, new): opened at the device's own rate (SDL3's converter measured
+  40 dB THD+N at 15 kHz, 18 dB at 18 kHz from 44,100 to 48,000 - resamp.c 86 dB), a 60 ms lead that grows on
+  underruns (to 400 ms) and shrinks when calm, SDL3's device events handled (a lost device reopened on the default or
+  when one is added; the rate followed when the default moves), and no audio subsystem no longer stops the game. With
+  SDL's disk driver and a 150 ms hitch every 2 s (an LD_PRELOAD on SDL_RenderPresent), T01's first 30 s: 43 silent
+  gaps, 2,308 ms in all before; 5 gaps, 263 ms after (all while the lead grew).
+- `tools/wrecktest.c` mixed 735 stereo frames into a 735-sample buffer (an overflow); fixed.
+- New test benches `build/musictest`, `build/sndtest` (`make build/musictest build/sndtest`) and `tools/thdn.py`,
+  `tools/wavstat.py`, `tools/gaps.py` (numpy) for the numbers above.
+
+### The cockpit: damage diagram, wind, radar sounds, the mirror's modes (cockpit)
+
+- The damage diagram's engine, suspension, brakes and tyre labels follow the components' hit points (I76.EXE 0x4274d0,
+  scales 0x425e50): off / green / yellow / red / dark, on the 2D gauges and the 3D dashboard's panel; a part going dark
+  plays CWSTAT.WAV and its voice (GDSGC21 - 24), an armour or chassis side going dark CWSTAT.WAV (0x427090), through
+  the dashboard's sound 0x4765d0 (`sfx_dashboard`).
+- The wind: ADWIND.WAV as a shared loop at the followed object in every view but the cockpit and the binoculars, the
+  script's camera included, and let go in those two (0x481c10).
+- The radar's sounds: CRADAR.WAV for each blip the sweep lights, CGROWL.WAV once when contacts appear (latch
+  0x4d3aa0); the radar picture and its sweep now stop outside the cockpit view and under the script's camera
+  (0x420978). Fixed: the sweep's step across pi lit nothing (the frame before's angle is now wrapped by the original's
+  rule, 0x420e53).
+- The mirror's option (0x5e14dd): Low (1, the preset's) draws the objects only on a clear of index 0xea, buckets -10
+  .. 500 (0x471390; `scene_draw_objects`), High (2) the whole scene, 0 none; the mirror's picture is the 2D gauges'
+  ninth piece (0x471040). The dashboard parts' VGEO damage states were read: they name the same models in states 0 -
+  2 in every VDF, so they change nothing.
+
+### Visual QA: guns on cars, ground pads, the cockpit's own muzzle flash (glitch)
+
+A visual QA pass: i76sim frames along every scripted winning run (T02 - T17, A01, S01 - S07; T01's regression run,
+M01 / M06 / M11) in the harness's own view, the cockpit (`-view cockpit`) and the chase camera (`-view chase`), every
+40 / 90 s, plus the intros, the notepad and the map screens. Three faults found and fixed from the original's code
+(docs/DECOMP.md "Visual QA fixes"); `scripts/*.sh` give the same results line for line and T01's objective 1 still
+comes at 165.93 s.
+
+- **The cars' guns** (`src/gunmodel.c`, new): 0x486db0 builds a weapon's GGEO parts for hardpoint types 1, 2 and 5
+  (groups 0 - 2, 3 - 5, 9 - 11; type 4 nothing) as well as for turrets (6 - 8). The port drew only the turrets, so
+  every car - the player's Piranha with its two roof pods included - drove without its guns. They are drawn now, in
+  the car's scene object at the hardpoint's frame; they take no part in shots or collisions (ASSUMPTIONS.md).
+- **Ground pads** (`src/scene.c` draw_pads): the class-81 parts (parking lots, gas-station and truck-stop aprons) are
+  drawn as 0x491650 draws the ground list - road polygons (bucket type 1, road-style shade) that leave ranges - not as
+  parts of their structure. Before, a pad's record was painted after the cars' shadows and hid them: no car had a
+  shadow on a lot. The pads also cast no shadow of their own any more (they are not in their object's tree).
+- **Muzzle flashes in the cockpit** (`src/debris.c`): 0x424550 leaves the whole followed object out of the draw list,
+  the flashes under its guns' muzzles with it. The port drew the player's own flashes in the cockpit view, as big
+  blocky sprites just above the eye.
+
+### isKeypress, the hand guns' aim, gamepads at start-up, the end page, sounds under the menu (fixes)
+
+- isKeypress as the original (0x480720 / 0x480870 / 0x402c90): only the key whose GAMEKEY.MAP code is 0x20
+  (MAIN_MENU, Esc) or a left click sets it, and it stays set while a script keeps asking; Esc while a script asks
+  goes to the script instead of opening the in-game menu (T01's opening is skipped with Esc, as on Windows).
+  `i76sim -anykey` is now that key. The original's other half - the player's keys not read the frame after a poll -
+  is rebuilt but held back (`i76sim -keyfreeze`): with it eight harness runs no longer win (ASSUMPTIONS.md).
+- T12: traced that nothing in the original restores the engine and gear selector after the intro's hide(user)
+  (0x40a600); the port already leaves them, so nothing changed (ASSUMPTIONS.md, DECOMP.md).
+- The hand guns' frontal picks (0x45d4d0's +0x70 / +0x74, `radar.c`) and the muzzle's pitch toward them (0x455560 ->
+  0x4333f0, `handgun.c`): up to 10 degrees, eased at 4 x dt.
+- `tools/i76.c`: gamepads and joysticks connected before the game starts are opened (the shell's loop dropped SDL's
+  added events), before each shell visit and each mission.
+- The in-game menu stops the sounds while it is up (0x4679a0: the engines play on, the radio holds its place) and
+  plays the held ones again on closing (0x467a20) - `sfx_menu`, `snd_hold`.
+- The page after a lost mission or a cheater's win (0x44dc80, extgme1): the failure line or the cheater's
+  congratulations, Turn off Cheater Options, Replay, Reconfigure, Abort Mission, Exit Game. The save-point page
+  (0x4d97b0) is never opened by the retail EXE.
+- Read, not rebuilt: Control Configuration's left-click channel list (0x1000c020, 0x1000af20, 0x1000f5e0,
+  0x1000b4d0, 0x1000bf70, 0x1000bff0) - DECOMP.md "The fixes work".
+
+### Cars far from the camera take the coarse step (far)
+
+- **Cars far from the camera** (`src/far.c`, `dyn.c`): the original's coarse step for a car more than 25 + the
+  camera record's +0x18 (600 x zoom / cos(fov / 2): 873.5 units at zoom 1 and pi / 2) from the camera (0x429c70 ->
+  0x4042c0(car, 25) == 2 -> 0x473440 / 0x474750): one step of the whole frame with no wheels, terrain, resistances or
+  grip loss, the car laid level and turned about its middle; set back on the ground by 0x475b40 (0x470030 with its
+  "stand at once" argument) when it is near again. The drivers' tyre-limit searches (0x474eb0 / 0x474fb0) answer at
+  once and their look ahead (0x473590) takes the coarse step for such a car (0x42b810), so far cars no longer lock in
+  row 18. The game logic is handed the camera after each tick (`far_camera`, the camera record's place +0x160 and
+  0x43ca60's +0x18) by i76sim (its frames camera, now worked out every tick) and the windowed game (the view's
+  camera); the original moves its camera after the cars and the drivers, so both test against the frame before's.
+- Game tick time (perfbench with PERFBENCH_FROM past the end - no drawing - CPU ms a tick, mean of two runs): T03 on
+  the chase, 300 s (about 8 far cars a tick) 0.151 -> 0.135; T06's perfbench "night" run, 300 s, 0.161 -> 0.153;
+  T07 on the chase, 300 s, 0.107 -> 0.103; M01 melee, 120 s, 0.036 -> 0.037 (the runs themselves differ once the far
+  cars drive differently).
+- T01's objective 1 stays at 165.93 s (the three cars far from the camera there stand still: 0x474750 moves none at
+  speed 0 without throttle). The far cars' fights changed most other headless runs; re-tuned (scripts/*.sh, each
+  with a "far:" comment): T02 (-release 93), T03 (-goto radar@52), T06 (-release 35), T07 (-release 5), T11 (the
+  attack driver at attackers within 500, else following Taurus, at the via's end), T13 (-aimlead 150), T14
+  (-aimlead 175), T16 (-release 6), T17 (-release 16), S01 (-aimtest), S02 (-aimlead 175), S03 (75 -> 65), S04
+  (-release 2), S06 (-release 2), S07 (70 after the truck). Not re-tuned: S05 (see KNOWN_ISSUES).
+
+## 0.16.0 - the original's launcher, FLAC / MP3 / Ogg music, cutscene looks
+
+- The CD's autorun launcher, SPLASH.EXE, is rebuilt (`tools/i76splash.c`) with its own art, buttons, music and
+  trailers read from your disc: PLAY -> FULL SCREEN / WINDOW starts the game on its main menu. It is what the
+  packaged builds open (the macOS app, `I76.exe` on Windows - the game itself is `i76game.exe` there - and the Linux
+  menu entry). A small PORT SETTINGS line holds the port's own options.
+- Music from FLAC, MP3 and Ogg Vorbis rips as well as WAV (miniaudio and stb_vorbis, decoders only; THIRD_PARTY.md).
+- Cutscenes can be shown in the MechWarrior 2 port's looks (`original`, `smooth`, `scanlines`, `crt`, `crt_curved`)
+  and fits (`4:3`, `fill`, `stretch`): V and F during a cutscene, `videos=` / `video_fit=` in I76PORT.CFG.
+
+### The original's launcher, SPLASH.EXE (splash)
+
+- **The launcher**: the CD's autorun program `SPLASH.EXE` rebuilt from its code as `tools/i76splash.c`
+  (`build/i76splash`, built by `make i76`): the full-screen black backdrop with the 640 x 480 start screen in its
+  middle, the owner-drawn buttons (dim, and in flames while held: 0x403e80), its four sets of buttons - main (PLAY or
+  INSTALL, EXIT, MORE), more (UNINSTALL, PREVIEWS, ELECTRONIC REGISTRATION, ABOUT ACTIVISION, I'76 HELP, ACTIVISION
+  WEBPAGE), previews (three trailers, three demos, BACK) and play (FULL SCREEN, WINDOW, BACK) - with the same places,
+  transitions and quirks (MORE blocks commands for a second; ABOUT's picture stays behind PLAY's screen; once MORE
+  was pressed BACK returns there), and MUSIC.WAV looping. Everything is read at run time from the game folder:
+  SP256\*.BMP, MUSIC.WAV, AVI\*.AVI, BASE6X7.FNT and SPLASH.EXE's own IDB_BITMAP and icon (docs/DECOMP.md
+  "SPLASH.EXE", by address; read with the new `re/spdis.py`).
+- PLAY -> FULL SCREEN / WINDOW starts the port's game as a child process (`i76 <game folder> -fullscreen` /
+  `-windowed`, in the game folder), which opens on the rebuilt main menu; the launcher hides and ends with the game
+  (comes back with a message if the game fails). PREVIEWS plays the CD's three AVIs through a new Cinepak decoder
+  (`tools/i76avi.c`, the port's own) with their sound. I'76 HELP opens README.TXT (the WinHelp file cannot be shown
+  today); ACTIVISION WEBPAGE opens the browser. INSTALL, UNINSTALL, ELECTRONIC REGISTRATION and the demos keep their
+  art and say in a message box why they run nothing (ASSUMPTIONS.md "splash").
+- **PORT SETTINGS**, the port's own, a small line in the game's BASE6X7.FNT under PLAY: the game folder (change it),
+  the music folder's state, whole-multiple scaling, the cutscenes' look and shape (the game's I76PORT.CFG, every
+  other line kept) and the launcher's own full screen (also Alt+Enter / Cmd+F; `launcher_fullscreen=`).
+- No game folder found (argument, I76_DIR, the remembered one, the game's I76-game places): a folder chooser
+  (SDL_ShowOpenFolderDialog), the choice checked for I76.ZFS and kept as `launcher_game_folder=` in the per-user
+  I76PORT.CFG. A folder without the CD's SP256 art gets a plain screen (P play, F choose, Esc quit).
+- Packaging: the launcher is the entry point. macOS: `I76-Port.app`'s CFBundleExecutable is `i76splash`, the game
+  `i76` beside it in Contents/MacOS (signed separately). Windows zip: `I76.exe` is the launcher, `i76game.exe` the
+  game (renamed in the workflow: one folder cannot hold both I76.exe and i76.exe on Windows). Linux: the zip, `.deb`
+  and `.rpm` carry `i76splash` and their menu entry starts it. The Linux CI job also starts the launcher off-screen
+  with no game data and checks it asks for a folder.
+- `tools/i76win.c`: the game keeps `launcher_*` lines when it rewrites I76PORT.CFG (the same file when the game folder
+  is read-only).
+- Checked (SDL off-screen, `-test` scripts): screenshots of every screen and every button held - the composed main,
+  more, previews, play and about screens equal SP256's bitmaps pasted by the original's rule pixel for pixel (outside
+  the PORT SETTINGS line); a trailer playing and stopped; the settings panel and its changes written; no folder ->
+  chooser -> remembered; a folder without art; no game program (INSTALL shown); the full-screen backdrop at
+  1024 x 768. The game started through the launcher (built tree and the unpacked Linux zip) reached its main menu
+  and quit with 0 (I76_SHELL_SCRIPT clicking EXIT), the launcher then ending; a failing game brought it back. The
+  three AVIs decode to the end (720, 565, 454 frames). Under ASan + UBSan: no finding in the launcher (only the
+  off-screen EGL driver's own leak). Windows (MinGW) builds with no warnings; macOS packaging not run here.
+
+### FLAC, MP3 and Ogg Vorbis music (miniaudio)
+
+- The music plays from FLAC, MP3 and Ogg Vorbis rips as well as WAV: `music/TrackNN.wav`, `.flac`, `.mp3`, `.ogg`
+  (any case, formats mixed freely; a track in several formats plays the WAV, then FLAC, Ogg, MP3). They are decoded
+  by miniaudio 0.11.26 and stb_vorbis 1.25 (public domain, unmodified in `third_party/`; THIRD_PARTY.md has their
+  licences), decoders only - no audio device code; SDL still plays the mix. WAVs the port's own reader takes play
+  exactly as before (byte-identical i76sim mix); other WAVs (32-bit float, ADPCM, ...) now play through miniaudio
+  instead of being skipped. A file that does not decode is skipped as a missing track is.
+- `src/musicdec.c` / `musicdec.h` wrap the decoders; the Makefile builds it once as `build/musicdec.o`
+  (`build/musicdec-win.o` with WINDOWS=1) with `third_party/` as system include folders, linked wherever
+  `src/music.c` is. No new libraries are linked (no -ldl or -lpthread: `MA_NO_RUNTIME_LINKING`, `MA_NO_THREADING`).
+
+### Cutscene looks and fit from the MechWarrior 2 port (vidfx)
+
+- **Cutscene looks and shapes** (a port presentation option, not the original's): the MechWarrior 2 port's movie
+  options brought over. `I76PORT.CFG` `videos=original|smooth|scanlines|crt|crt_curved` (FMV ORIGINAL / SMOOTH /
+  SCANLINES / CRT / CURVED CRT) and `video_fit=4:3|fill|stretch` (FMV 4:3 / FILL / STRETCH), the command-line options
+  `-videos=<look>` / `-video_fit=<fit>`, and in the game the keys **V** (next look) and **F** (next shape) while a
+  cutscene plays - named on the picture for two seconds, written to I76PORT.CFG at once. They apply to every cutscene
+  (`play_movie`: the intro, the scripts' playMovie, the end movie, `-movie`). The default (original, 4:3) is drawn
+  exactly as before.
+- Why keys and not a menu entry: the original's OPTIONS and Graphic Detail pages (rebuilt in shell.c / igmenu.c) are
+  its own art with its own rows - a port row on them would change them - while in a cutscene the original passes no
+  key but Esc and Pause on (I76.EXE 0x402c90 state 0x20, 0x402d23 .. 0x402d67), so V / F take nothing from it.
+- `src/vidfx.c` / `vidfx.h`: the MW2 port's src/vidfx.c (v2.55, github.com/BatMahn/MW2-Port, same owner and licence)
+  with its looks' constants and arithmetic unchanged, credited in the files. Added: the names, the fits and their
+  geometry (the MW2 port's portcfg.c names and tools/mw2shell.c movie_fit_rect / movie_frame sizing), and
+  vidfx_prepare split into vidfx_prepare_begin / vidfx_prepare_part so the source-sized work - 4.8 times the MW2
+  port's, as I76's movies are 640 x 480 - is shared over threads too. Checked byte for byte against the MW2 port's
+  vidfx.c: all five looks at 640x480, 1440x1080, 1920x1080, 2880x2160, 701x503, 3840x1600 and a 320x200 source into
+  1440x1080, whole and in bands (5 source bands, 7 output bands) - identical.
+- `tools/i76movie.c` / `.h` (new): the MW2 port's movie_present / movie_rows / movie_test_shot adapted - the looks drawn
+  at the window's real pixels (presentation off for the frame, back after), into an ARGB8888 texture (the RGB24 rows
+  packed by the same threads, as an RGB24 texture would be converted by SDL in one thread), the bands on the game's
+  existing drawing pool (`pool_run`, swr.h's runner), the slow-machine step-down (x 3/4 to 1/2 for the rest of the
+  movie after two frames over 60 % of the frame time); ORIGINAL with FILL / STRETCH is the movie's texture scaled by
+  the renderer; a window smaller than 640 x 480 pixels shows the plain picture.
+- `tools/i76win.c`: `videos=` / `video_fit=` read and written in I76PORT.CFG, `-videos=` / `-video_fit=` through
+  win_option, win_movie_look / win_movie_next. `tools/i76.c`: play_movie calls movie_view_draw instead of its clear +
+  copy, V / F redraw the frame at once (also while paused); the runner set after pool_start; the usage line.
+- Test hook: `I76_MOVIE_SHOT=WxH:file.png[:n] I76_MOVIE_FRAME=f [I76_MOVIE_KEYS=vf..] i76 <dir> -movie introf01.smk
+  -videos=crt` draws frame f as a W x H window would (into a target texture with the window's presentation, read
+  back) and prints the time; `I76_MOVIE_LOG=1` logs every frame's geometry and time.
+- Verified: INTROF01 frames 300 (the "This is a time for vigilantes." title) and 1200 through all 5 looks x 3 fits at
+  1920x1080 and the looks at 2880x2160 / 3840x2160, read as PNGs (scanlines' beams, CRT bloom + grille, the curved
+  tube's soft edges, FILL's crop, STRETCH, the V / F label); a 500x400 window (plain picture fallback), a 1000x2000
+  one (FILL cropping the sides), 701x503. I76PORT.CFG written by V / F and read back by the next run. ASan + UBSan:
+  the hook through 75 look / fit / size runs and real-time playback (the window path) - clean (LeakSanitizer reports
+  only Mesa's EGL allocations from SDL_EGL_InitializeOffscreen). Native and SDL3 / Windows (MinGW) builds without
+  warnings; T01's objective 1 at 165.93 s, the same as the 0.15.0 baseline; make check: twelve "interpreter errors: 0".
+- Speed (this machine: 2 cores; the look's own CPU time for a 4:3 picture, best of 10; a pthread bench of the same
+  code, the in-game numbers agree with Mesa's llvmpipe threads off): 1440x1080 (a 1080p screen) 1 / 2 threads - smooth
+  7.5 / 3.9 ms, scanlines 4.8 / 2.4, crt 19.2 / 9.4, crt_curved 29.0 / 14.5; 2880x2160 (4K) - smooth 24.5 / 12.5,
+  scanlines 15.6 / 7.3, crt 42.5 / 21.6, crt_curved 81.7 / 41.0. A frame lasts 66.7 ms (15 fps movies). The renderer's
+  upload and drawing come on top (here SDL's off-screen driver on llvmpipe: about 11 ms at 1080p, 50 ms at 4K - CPU
+  rendering; not measured on a GPU).
+
+## 0.15.0 - every mission won headless, the in-game menu, a proper window
+
+- Every mission is won headless by the test drivers at 30 fps: T01 - T17 (T12 for the first time), A01, and S01 -
+  S07 (S05 and S06 for the first time). No game change was needed: the runs were re-tuned for 0.14.0's game.
+- Esc in a mission opens the original's in-game menu (I76.EXE 0x44b8f0 / 0x44b9c0: resume, Play Options, Graphic
+  Detail, Audio, Replay, Reconfigure, Abort Mission, Exit Game), drawn with its own art and fonts; the shell's
+  Control Configuration page rebinds keys and writes INPUT.MAP.
+- The window: full screen with Alt+Enter (and Cmd+F on macOS), always 4:3 with black bars, optional integer scaling,
+  size, place and full screen remembered in I76PORT.CFG, the game paused while the window is in the background, the
+  pointer hidden in a mission. The scripts' own cutscenes (T05, T06) and the won missions' end cutscenes play, with
+  the game stopped as the original stops it; a cutscene stops on Esc or the left button, as the original's.
+
+### The in-game menu and Control Configuration (igmenu)
+
+- **The in-game menu** (I76.EXE 0x44b8f0 / 0x44b9c0, `src/igmenu.c`): Esc (GAMEKEY.MAP's MAIN_MENU) in a mission
+  opens Spanner's Cafe's order pad over the stopped game, drawn as the original draws it (0x44ce70 / 0x44d090: the
+  page's `6<name>.map` in the middle of the screen, a text picture over it with the items in the original's fonts,
+  the selected item boxed, the check marks and the sound levels' marks from `6x1.map`, the page code): the main page
+  (Abort Mission, Play Options, Graphic Detail, Audio Control, Exit), the abort page (Replay, Reconfigure - not for
+  t01 / t13 / t17 or without salvage management -, Abort Mission, Exit Game, Cancel), the "Are you gonna leave me,
+  Sweetheart?" question, Play Options (the six flags, the cheater's page), Graphic Detail (the 10 options, Reset,
+  Done, Cancel) and Audio Control (the levels by their marks, Done, Cancel), with the original's handlers (events
+  6 / 7 / 8 / 9 and the screen mode's step). Closing writes I76PLYR.DEF and applies the sound bytes as 0x44b9c0 does;
+  the options take effect in the game (scene, mirror, brightness, sound levels, arcade physics). Replay plays the
+  mission again without the shell (Reconfigure for t17), Reconfigure goes to the build and repair form, Abort Mission
+  to the shell, Exit Game quits (0x401290's outcomes 7, 8, 2, 10). The game stands still while the menu is up.
+- **TrueType text** (`src/ttf.c`): the in-game menu's GDI fonts (Lee from the CD's LEE_____.TTF, Arial Bold from the
+  system) drawn without smoothing, sized as GDI sizes a positive height, advances from hdmx.
+- **Control Configuration** (I76SHELL.DLL 0x100093a0, `src/ctlcfg.c` and a screen in `shell.c`): the page with every
+  binding read from INPUT.MAP as the original reads it (0x10009cb0; KEYBOARD.MAP copied to it when it is missing), a
+  right click and a press to rebind (0x1000b180 / 0x1000c160 with the original's key names), DONE writing INPUT.MAP
+  as 0x1000a6c0 writes it (INPUT.DEF appended), RESTORE (keyboard.map / joystick.map), CANCEL and Esc. The game reads
+  the controls again before every mission (0x480250 from 0x401808), from the INPUT.MAP the page wrote.
+- Tools: `i76sim -igmenu t "events"` opens the menu at t seconds, clicks and saves PNGs; `i76shot -shell` scripts take
+  "r:x,y" (a right click) and "kc:n" (a key); `i76` takes I76_MENU_SCRIPT="seconds:events" as a test hook.
+
+### The window: full screen, 4:3, focus, mid-mission and end cutscenes (window)
+
+The game's window for players, and the movies inside a mission (tools/i76.c, the new tools/i76win.c; the Makefile's
+i76 line builds it in). Read from I76.EXE: 0x44e6e0 / 0x44ed90 / 0x44f170 (a movie started, played a frame a pass,
+stopped), 0x401290's frame gate (0x401f22: no game frame in state 0x20 or while inactive), 0x450fa0 (dt 0 then),
+0x402c90's handling of WM_ACTIVATEAPP, WM_KEYDOWN and WM_LBUTTONDOWN in state 0x20, and the end movie after a won
+mission (0x4026bb); docs/DECOMP.md "Movies in the game".
+
+- **The script's playMovie plays.** T05's and T06's cutscenes (when their files are in the game folder) play in the
+  mission; the game waits - no ticks, its sound held - and every control is let go after. `-nomovies` skips them.
+- **The end movie.** A won mission plays its WRLD's second cutscene (out01f01.smk ...), not when a cheat option is
+  on (0x4e8a78).
+- **Cutscenes stop as the original's do:** Esc or the left button (and, the port's own, a gamepad button); Pause holds
+  them; other keys no longer stop them.
+- **Full screen:** Alt+Enter (and Cmd+F on macOS) anywhere - not bound in the shipped INPUT.MAP / GAMEKEY.MAP; the
+  Enter of Alt+Enter is kept from weapon_cycle. The desktop's own mode, no resolution change.
+- **4:3 with black bars** in any window (SDL's logical presentation); `-integer` for whole-multiple scaling (falls back
+  to bars below 1x), `-smooth` back; the menus' and INPUT.MAP's mouse go through the bars to the picture.
+- **I76PORT.CFG** beside I76PLYR.DEF keeps the window's size, place, full screen and scaling (README "The window"); a
+  place no longer on a display is dropped. Default size: 4:3, 85 % of the display's usable height, centred.
+- **Focus:** a mission waits while the window is not in front (the original runs no game frame while inactive),
+  its sound device paused, the controls let go; the mouse pointer is hidden over a mission. High pixel density
+  windows (Retina).
+- Test hook `I76_TEST_WINDOW="<s>:blur <s>:focus <s>:altenter <s>:movie=<file> <s>:quit"` (real seconds) and
+  `tools/wintest.c` (not built by "all"; its header has the command).
+
+Verified headless only (SDL offscreen + dummy audio, Linux): wintest all passed (default size 869 x 652 on the
+1024 x 768 offscreen display; 1000 x 500 -> picture 666 x 500 at x 167; 600 x 700 -> 600 x 450 at y 125; -integer
+1000 x 700 -> 640 x 480, 400 x 300 -> fitted; Alt+Enter full screen, Enter / Ctrl+Alt+Enter / F11 not taken; the
+file written and read back). `i76 t01` / `t05` with I76_TEST_WINDOW: the game clock stood at 4.8 s / 3.2 s from blur
+to focus, Alt+Enter on / off, a 903-frame stand-in movie (CREDF01.SMK as ANG05F01.SMK) played 61 s with the clock
+standing at 5.8 / 6.2 s, I76PORT.CFG written and the full-screen start restored; under ASan / UBSan: no report but
+three leaks inside SDL's offscreen EGL / GL driver. Windows cross-build without warnings. Not seen: a real desktop,
+Retina, macOS (Cmd+F is not compiled here), the scripts' own trigger of playMovie in the windowed game (the movie
+files are not on the image tried; sact.c's side was not changed) and the end movie after a real win.
+
+### T02 - T05 re-tuned (tune1)
+
+`scripts/missions_t02_t05.sh` re-tuned for 0.14.0 (harness only; the game is not changed). At 30 fps T02 - T05 win:
+T02 820.97 s, T03 562.50 s, T04 759.17 s (unchanged command), T05 833.00 s.
+
+- T02 (lost: no result in 1500 s): released at 93 the keys backed into Taurus on the start line (he now leaves at
+  about 100 s) until 110 s; at 55 the car flew off the crest at (7835, 43985) at 178 s and lay on its side, and once
+  that was eased it rolled at the finish (8846, 44495) at 198 s; then the gunner fired 3179 shots for 100 hits and ran
+  its guns dry with ledsled and wingman1 untouched at the school. Now: released at 97, 35 / 28 up the crest, 50 / 30
+  over the finish, `-aimtest -aimlead 175`. Race at 198.77 s, gang dead at 803.00 s.
+- T03 (lost: Taurus died, 464 s): the fight2 path at 230 s left enemy1 alive with Taurus (objective 2 at 389 s);
+  following Taurus instead it comes at 258.6 s. Fighting the Bar-D's defenders first, the car's 50cal and cannon were
+  shot off as components (`-wreck`: "weapon 3 / 4 is gone" by 915 s) and the Bar-D was never destroyed, and Taurus,
+  driving his "overdone" path past the Bar-D once it falls, rolled among the attack drivers. The script's success
+  (m8@2999 - 3037) wants the Bar-D dead and every enemy dead: two `-stage`s shoot the Bar-D first as soon as the car
+  reaches it (329.5 s), then the keys' gunner takes the defenders (547.5 s).
+- T05 (lost: no objective 2 in 1500 s): enemy10 closed on the gunner holding 40 and the two circled within 10 units,
+  the gunner firing only within 0.05 of its mark; the gunner now holds 30, fires within 0.3 (`-aimcone 0.3`) and
+  closes at 25 (ENEMY1 waits 1,300 units north, and counts for objective 2); the keys' route starts with a stage on
+  objective 2 instead of at 400 s. Objective 2 at 608.63 s, the field at 808.00 s (196 s after objective 3).
+- No i76sim options added. Not re-run: `make check`, the T01 regression and the sanitizers (no source file changed).
+
+### T14 re-tuned; T12 won (tune3)
+
+Headless runs re-tuned on 0.14.0 (harness only: `scripts/missions_t14_t17.sh` T14, `scripts/missions_t09_t13.sh` T12;
+no game or i76sim code changed, no new i76sim options).
+
+- **T14 wins again** (30 fps): 343.03 s (objective 2 at 322.30 s). On 0.14.0 the van died at 130.5 s: the gunner
+  had followed the SWAT vans into the truckstop's span, where `-aimclear` held its fire (no kill by 130 s; 0x46b480's
+  structure in the line), and cop3 (t14cp04), sent after Taurus at 90 s by machine 5 (timeGreater 90, then
+  attack(8, 1, 1)), now fires guided rockets at the van (220 a hit, 0.14.0's "whole arsenal"). Now the gunner closes
+  to 15 and adds the gas launcher within 15 (`-aimclose 2 15`: both SWAT vans dead by 66.9 s), then (`-stage "dead
+  swat1,swat2"`) drives road 0 south ahead of the van at 60 and takes cop3 (dead 124.2 s), cop2 and the rest. Road
+  speeds 50 - 70 win (343.03 - 343.23 s), 45 loses (cop3 reaches the van first). T15, T16, T17, A01 unchanged and
+  still win (341.13, 152.87, 762.17, 614.00 s).
+- **T12 won for the first time** (30 fps): 370.03 s - objectives at 244.80, 260.00, 323.27, 368.03 s. What does it:
+  - The intro skipped with a key at 0.5 s (`-anykey`): machine 11's isKeypress branch teleports speedy (0x40f0d0:
+    path, speed 35, heading 345) already moving, so the row 18 lock that turned it over from a standstill at 17.8 s
+    (routes3: the original's own at 30 ticks) does not come into it. Not a game change: the original's script.
+  - The intro's hide(user) leaves the player's engine off in selector 0 (0x40a600): `-keys` start_engine and three
+    shift_up (ASSUMPTIONS: not traced whether the original restores them by itself).
+  - Speedy is not tailed (within 50 of it, attacking it, or reaching "nostro" before it fail): the keys wait on road 15
+    470 off "nostro" while the gate lets speedy in (112.9 s), then come within 30 of "nostro": the gate opens again
+    and sets v55, which ends the copter's machine 30 before it takes off. The copter is shot on its pad (247.8 s).
+  - The way out (DECOMP "T12's way out"): bcaik8 (class 12) has a class 13 deck (ca1_zrd8) inside its central garage,
+    a ramp to 32.5 facing the compound's 2.4-high north wall and the pit at "gotair" (3705, 47240). The gunner shoots
+    out the garage door (ca1_d08c, 400 hit points; gone at 270.1 s), kills Disco with the gas launcher within 15,
+    then runs up the ramp at 35: airborne within 15 of gotair with Disco dead is machine 0's successAll. Run-up
+    speeds 30 - 40 all win (370.0 - 371.9 s), Disco at 15 / 20 / 25 too (370.03 / 333.23 / 432.23 s).
+- Verified: both scripts' runs as above; T01 `-chase taurus` objective 1 at 165.93 s (as 0.14.0 - 0.07 s under the
+  window, pre-existing); `make check` twelve "interpreter errors: 0"; ASan/UBSan build (Makefile's CORE/DRAW/GAME +
+  src/shell.c) clean on t01, t03, t06, a01 (200 s) and on the T12 and T14 script commands.
+
+### Every scenario won, S05 and S06 for the first time (tune4)
+
+The scenario runs (`scripts/scenarios.sh`) re-tuned for 0.14.0 at 30 frames a second, and S05 and S06 won for the
+first time. Harness only: no game source, no i76sim option changed (the runs use options and stage actions i76sim
+already had). Each scenario's script was read again (`i76tool <dir> fsm s0n`) for what it counts.
+
+- **S01** (lost: "objective 3" only, then stuck in the trailer park's ditch with the runner for 1,500 s): since the
+  computer cars fire every weapon family, enemy6 and the runner each carry Cherub missiles (gscherub.gdf: 3,200 a hit,
+  three each) and enemy1 a flamer; the gunner closing to 30 died or stuck in the ditch ring (z 49550 - 49590, 12
+  deep), and the runner (raced along "flee" once the car is in the square of 200 about runnav, near him or he is
+  shot) fled at 134 mph. Now: the gunner takes the three creepers that follow the car in the open ground at
+  (1800, 49900), holding 80 off; the keys then trigger the runner from road 4 and drive his own flee path (road 5)
+  ahead of him to its end - arrived with the player within 400 he turns to attack instead of being teleported away
+  (machine 11, 3589) - and the gunner takes him at 40; then road 5 back, the bridge and road 13 into the park for the
+  ten trailers and the last two creepers. Won, 16 min 37.3 s.
+- **S03** (lost: "You Died!" at 275.8 s - enemy1's mines): the gunner holds 75 off, closes at up to 12 and leads for
+  shots of 250 a second. Won, 8 min 9.3 s (13 of the 20 oil wells lost; the script fails at 18).
+- **S04** (lost: killed by enemy5 / enemy6, not among the wrecking crew, after the fourth kill): the gunner closes at
+  up to 20 (was 30). Won, 7 min 29.9 s.
+- **S07** (lost: three escorts down, "You Died Sucker" at 577.5 s): once the truck is down the gunner holds 60 off
+  the escorts with `aimtest`. Won, 4 min 31.5 s.
+- **S05** (never won): the gunner waits at the start, where the two ambushers pass at 93 mph at 26 s on path
+  "overtake", and draws them off the bus (its roof holds 100: it died at 45 - 48 s in most tries); with ambush2 dead
+  the keys follow the bus's roads and take the jump at the end of road 9 at up to 50 a second (aaramp5 at (3080,
+  49930) to (3205, 49915) across the canyon: cleared at 91 mph; at 40 the car falls in), which puts the player in
+  "nobridge"'s square (v18) so enemy3 does not blow the bridge; then roads 6 and 4 towards the school, the gunner at
+  enemy3 - 6 and Plato (v11 = 5), and the car follows the bus to the school. Won, 9 min 20 s.
+- **S06** (never won): the route of `scen` (road 4, 36, pMaze's dirt roads, the chicane - in by the gate the script
+  opens at the start, z 44130 - 44140 - roads 5 and 41); at the border the gunner shoots the grain hopper's legs
+  (bcrhopr1 at (3085, 44045); shots meet every structure class since 0.14.0) and its destroyed bin (cr1abin1, class
+  11) lies as a ramp rising west from 10.3 to 14.5 over x 3086 - 3068, z 44045 - 44055; the keys take it at up to 25 a
+  second over the fence into New Mexico. Won, 5 min 33.6 s. At 30 or 40 a second the turn into the run-up was not
+  straight enough; 22 - 26 win.
+- S02 unchanged (wins, 7 min 9 s). T01's objective 1: 165.93 s at 30 fps, as 0.14.0.
+- Found, not changed (no port bug traced): the terrain's zones meet in steps of up to 5 units (S01: along z 49280
+  and x 640, e.g. 3 / 8 either side at (600, 49275)); 0x491f00 (and 0x48e860's zone table, 24 zones in) reads the
+  .TER exactly as msn_height does, so the steps are the data's. Several of S01's roads (road 5 east of x 1000, road 0
+  near (2145, 49300)) stand 5 - 8 above or below the ground beside them, which the keys cannot cross.
+
 ## 0.14.0 - route links, helicopters, faster drawing, detail options, the computer cars' whole arsenal
 
 Seven pieces of work done side by side and merged (below). Still a very early work in progress (README).
@@ -18,6 +620,25 @@ Seven pieces of work done side by side and merged (below). Still a very early wo
 - A robustness pass: every mission and the shell under sanitizers and valgrind, damaged archives, cutscenes, music
   and bookmarks refused with a message; a melee crash and several undefined behaviours fixed.
 - The headless test runs are being re-tuned for the merged game (KNOWN_ISSUES.md lists which win now).
+
+### tune2
+
+T06, T07 and T13's headless runs re-tuned for 0.14.0 (harness commands only; the game and i76sim are not changed).
+All at 30 fps; times of "mission over: success".
+
+- T06 (`scripts/missions_t06_t08.sh`): the gunner (30 from its mark) spent all 300 cannon rounds and 1,469 machine
+  gun rounds, killed enemy1 - 4 and died at 948.2 s with enemy5 / enemy6 alive. It now leads its marks
+  (`-aimlead 175`) and fires only on shots that would meet the mark's box (`-aimtest`). 786.00 s (objectives 2 / 3
+  at 774.67, 1 at 784.00). At 25 also won (775.00), at 35 lost (898.07).
+- T07 (`scripts/missions_t06_t08.sh`): both guns ran dry with cop6 / cop7 alive (cop1 - 5 and the chopper dead) and
+  the police killed the car at 1472.77 s. `-aimlead 175 -aimtest` at 40: 1053.00 s (objective 2 at 949.57, 1 at
+  1028.73); also won at 35 (830.00) and 45 (932.00); at 30 the time ran out.
+- T13 (`scripts/missions_t09_t13.sh`): the raiders' mortar / rocket hits (150 each: ENEMY2 2,850, ENEMY5 2,100 to the
+  player in the run) wore the armour to 0 on every side and the car died at 738.33 s in the truck stop fight
+  (ENEMY5 alive). The gunner holds 20 (was 30) from ENEMY10 / ENEMY1, ENEMY2 / ENEMY3 and ENEMY4 - 6: 531.40 s
+  (objective 1 at 449.73, 3 at 525.70). The fight is sensitive to the distance: 25 (1714.07 s) and 50 (681.17 s) also
+  win; 18 (time out, stuck after the first stage), 22, 30, 45 and 60 lose.
+- T08 - T11 unchanged and still won (307.27, 897.63, 714.80, 49.63 s).
 
 ### Route links and helicopters landed (land)
 

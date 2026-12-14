@@ -42,7 +42,7 @@
  * the contact it stopped at - the one it started from - the target: with a target it changes nothing, without one
  * it takes the nearest contact (whatever it is) when some other contact qualifies. That is the original's code.
  *
- * NOT rebuilt: the radar of a car that is not the player's (0x420170), the dead car's path of 0x4202d0 / 0x4218a0
+ * NOT rebuilt here: the radar of a car that is not the player's (0x420170: ai_aim.c), the dead car's path of 0x4202d0 / 0x4218a0
  * (vehicle +0x10 & 0x20), the radar jammers of cars other than the player's (0x421e30: special.c keeps the player's
  * add-ons only - the player's own jammer jams this radar), the radar's own damage (flag 4), the network's targets (0x42ac90, 0x466980) and 0x421ba0's test of the
  * target entity's word +8.
@@ -70,6 +70,7 @@ typedef struct radar_state {
     float    gun[12];                  /* +0x10 (right, up, fwd, position) */
     int      gun_set;                  /* +0x50 */
     int      front;                    /* +0x68: -1 none */
+    int      hand[2];                  /* fixes: +0x70 / +0x74, the hand guns' picks (0x45d4d0): -1 none */
     float    key_timer;                /* 0x4e9358 */
     int      told;                     /* the port: the target proj.c was last given */
     int      picks;                    /* the port: target changes so far, for the harness */

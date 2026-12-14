@@ -1669,6 +1669,20 @@ static int stuck_ahead(game *g, int ei)
     return 0;
 }
 
+/* aiclear2: one object of the collision lists against 0x413570's line - its bounding sphere (0x471b30) + grow
+ * against the point p moving at v for dt (0x46a1d0), then its shape (0x476610) grown by grow, faces off. -1: the
+ * object is not on the lists (not solid, not a car nor a class 0x46b480 gives a kind) */
+int ai_line_object(game *g, int oi, const float p[3], const float v[3], float dt, float grow)
+{
+    const game_entity *o = &g->ent[oi];
+    float centre[3], radius, ov[3] = { 0, 0, 0 }, osp;
+    if (!(solid_car(o) || solid_building(o))) return -1;
+    sphere_of(o, centre, &radius);
+    if (o->has_car) motion_of(o, ov, &osp);
+    if (!meet(p, v, centre, ov, radius + grow, dt)) return 0;
+    return point_hits(g, oi, p, v, dt, grow);
+}
+
 static int avoid_stuck(game *g, int ei, int ti)
 {
     /* 0x418a50: 17 -> 18 when rolling backwards in a forward direction, or blocked */

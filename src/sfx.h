@@ -60,6 +60,10 @@ void sfx_frame(struct game *g, float dt);
 int sfx_play_loop(struct game *g, const char *name, int ent);
 /* 0x468640 at a place: an effect's sound (0x45c950), loud and left where it started */
 int sfx_play_at(struct game *g, const char *name, const float at[3]);
+/* 0x4765d0(name, part, 0): a sound of the dashboard's (a part of the player's car: the damage diagram 0x427090 /
+ * 0x4274d0, the radar 0x4208f0): played (0x467260) only when the part's root (0x42e6b0) is the player's car (entity
+ * flag 0x10) - the port plays it at the player's car. Takes the game const, as hud.c does: only the sound objects change */
+int sfx_dashboard(const struct game *g, const char *name);
 /* 0x467770 + 0x467480: the active sound of that name at the object let go */
 void sfx_stop(struct game *g, const char *name, int ent);
 /* vsnd.c's state, and whether I76_SFX tracing is on */
@@ -69,4 +73,7 @@ struct vsnd *sfx_vehicles(struct game *g);
 void sfx_set_levels(struct game *g, const uint8_t audio[6]);
 int  sfx_music_level(const struct game *g);
 int sfx_trace(const struct game *g);
+/* fixes: the in-game menu opening (on: 0x44b8f0 -> 0x4679a0, the sounds stopped - the engines play on) and closing
+ * with the mission going on (off: 0x44b9c0 -> 0x467a20, the held ones played again) */
+void sfx_menu(struct game *g, int on);
 #endif

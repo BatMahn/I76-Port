@@ -1,13 +1,16 @@
-/* music.c - the CD music from a folder of WAV tracks (music.h says what was read from where) */
+/* music.c - the CD music from a folder of ripped tracks (music.h says what was read from where) */
 #include "music.h"
 
 #include <ctype.h>
+#include <math.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "game.h"
+#include "musicdec.h"
+#include "resamp.h"
 #include "sfx.h"
 
 #define DEFAULT_LEVEL 3         /* 0x44d660: 0x5e14de = 3 */
@@ -15,6 +18,7 @@
 
 struct music {
     char   path[MUSIC_TRACKS + 2][1024];   /* [t]: the file of track t, "" none */
+    int    kind[MUSIC_TRACKS + 2];         /* [t]: its MUSICDEC_ format (the port's: WAV, FLAC, OGG, MP3 rips) */
     int    last;                /* 0x5773c4 */
     /* the device */
     int    mode;                /* MUSIC_STOPPED / MUSIC_PLAYING */
@@ -22,8 +26,13 @@ struct music {
     FILE  *f;
     long   left;                /* bytes of the data chunk still to read */
     int    rate, chans, bits, align;
-    unsigned phase;             /* the resampler: source frames advance by rate per output frame of the mix */
-    int32_t hold[2];            /* the last output frame (held when the source is slower than the mix) */
+    musicdec *dec;              /* a track read through miniaudio (musicdec.h) instead of f */
+    int16_t dbuf[2048];         /* its decoded frames, chans samples each */
+    int    dn, dpos;            /* frames in dbuf, the next one */
+    resamp *rs;                 /* audioqa: the resampler from the track's rate to the mix's (resamp.h) */
+    int    stash, draining;     /* a frame of a next track at another rate held back (in stashed); the run's end is
+                                 * read and the resampler's tail still to come out */
+    int32_t stashed[2];
     long   frames;              /* source frames read from this track */
     float  gain;                /* 0x478a90's volume, 0 .. 1 */
     /* the game's side (0x4dc7a0, 0x4dc7a8, 0x4dc7b0, 0x5774a8) */
@@ -38,8 +47,13 @@ static int ci_prefix(const char *s, const char *p)
     return 1;
 }
 
-/* "track" NN ".wav", any case: the track number, else 0 */
-static int track_number(const char *name)
+/* the port's: the rips it plays, by extension (any case); a track with several takes the first kind in this order */
+static const struct { const char *ext; int kind; } kinds[] = {
+    { ".wav", MUSICDEC_WAV }, { ".flac", MUSICDEC_FLAC }, { ".ogg", MUSICDEC_VORBIS }, { ".mp3", MUSICDEC_MP3 },
+};
+
+/* "track" NN then ".wav", ".flac", ".ogg" or ".mp3", any case: the track number (and *kind), else 0 */
+static int track_number(const char *name, int *kind)
 {
     if (!ci_prefix(name, "track")) return 0;
     const char *p = name + 5;
@@ -49,9 +63,11 @@ static int track_number(const char *name)
     if (!digits || n < 1 || n > MUSIC_TRACKS) return 0;
     char ext[8];
     size_t l = strlen(p);
-    if (l != 4) return 0;
+    if (l < 4 || l > 5) return 0;
     for (size_t i = 0; i <= l; i++) ext[i] = (char)tolower((unsigned char)p[i]);
-    return strcmp(ext, ".wav") ? 0 : n;
+    for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+        if (!strcmp(ext, kinds[k].ext)) { *kind = kinds[k].kind; return n; }
+    return 0;
 }
 
 music *music_open(const char *dir)
@@ -62,9 +78,10 @@ music *music_open(const char *dir)
     if (!m) { closedir(d); return NULL; }
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
-        int t = track_number(e->d_name);
-        if (!t || m->path[t][0]) continue;
+        int kind = 0, t = track_number(e->d_name, &kind);
+        if (!t || (m->path[t][0] && m->kind[t] <= kind)) continue;
         snprintf(m->path[t], sizeof m->path[t], "%s/%s", dir, e->d_name);
+        m->kind[t] = kind;
         if (t > m->last) m->last = t;
     }
     closedir(d);
@@ -95,6 +112,9 @@ static void close_track(music *m)
 {
     if (m->f) fclose(m->f);
     m->f = NULL;
+    musicdec_close(m->dec);
+    m->dec = NULL;
+    m->dn = m->dpos = 0;
     m->left = 0;
 }
 
@@ -102,6 +122,7 @@ void music_close(music *m)
 {
     if (!m) return;
     close_track(m);
+    resamp_free(m->rs);
     free(m);
 }
 
@@ -115,10 +136,8 @@ static uint32_t le32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t
 static unsigned le16(const unsigned char *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
 
 /* a WAV's header up to its data chunk; 0 if it is a PCM WAV the port reads */
-static int open_track(music *m, int t)
+static int open_wav(music *m, int t)
 {
-    close_track(m);
-    if (!music_has(m, t)) return -1;
     FILE *f = fopen(m->path[t], "rb");
     if (!f) return -1;
     unsigned char h[40];
@@ -148,12 +167,37 @@ static int open_track(music *m, int t)
             m->left = (long)size;
             m->track = t;
             m->frames = 0;
-            m->phase = 0;
             return 0;
         } else if (fseek(f, (long)(size + (size & 1)), SEEK_CUR)) break;
     }
     fclose(f);
     return -1;
+}
+
+/* the port's: a FLAC, OGG Vorbis or MP3 rip, or a WAV open_wav does not read (float, ADPCM, ...), through miniaudio */
+static int open_decoded(music *m, int t)
+{
+    int rate = 0, chans = 0;
+    musicdec *d = musicdec_open(m->path[t], m->kind[t], &rate, &chans);
+    if (!d) return -1;
+    if (rate > 384000 || chans > 64) { musicdec_close(d); return -1; }   /* open_wav's rate limit (the mix's int sums) */
+    m->dec = d;
+    m->rate = rate;
+    m->chans = chans;
+    m->bits = 16;
+    m->align = chans * 2;
+    m->dn = m->dpos = 0;
+    m->track = t;
+    m->frames = 0;
+    return 0;
+}
+
+static int open_track(music *m, int t)
+{
+    close_track(m);
+    if (!music_has(m, t)) return -1;
+    if (m->kind[t] == MUSICDEC_WAV && !open_wav(m, t)) return 0;
+    return open_decoded(m, t);
 }
 
 int music_play_range(music *m, int from, int to)
@@ -162,6 +206,8 @@ int music_play_range(music *m, int from, int to)
     if (to > m->last + 1) to = m->last + 1;   /* the port: past the end of the disc is the end */
     if (from < 1 || from > m->last || to <= from || open_track(m, from)) return -1;   /* the data track cannot be played */
     m->end = to;
+    m->stash = m->draining = 0;
+    if (m->rs) resamp_reset(m->rs);
     m->mode = MUSIC_PLAYING;
     return 0;
 }
@@ -180,6 +226,7 @@ void music_stop(music *m)
     close_track(m);
     m->mode = MUSIC_STOPPED;
     m->track = 0;
+    m->stash = m->draining = 0;
 }
 
 void music_set_level(music *m, int level)
@@ -196,13 +243,30 @@ void music_set_level(music *m, int level)
 /* the next source frame as 16-bit left and right; 0 at the end of the run */
 static int next_frame(music *m, int32_t lr[2])
 {
-    while (m->left < m->align) {
+    if (m->dec) {
+        if (m->dpos >= m->dn) {
+            m->dpos = 0;
+            m->dn = (int)musicdec_read(m->dec, m->dbuf, (long)(sizeof m->dbuf / sizeof m->dbuf[0]) / m->chans);
+        }
+        if (m->dpos < m->dn) {
+            const int16_t *p = m->dbuf + (size_t)m->dpos++ * (size_t)m->chans;
+            m->frames++;
+            lr[0] = p[0];
+            lr[1] = p[m->chans > 1 ? 1 : 0];
+            return 1;
+        }
+        musicdec_close(m->dec);   /* its end: on to the next track as below */
+        m->dec = NULL;
+        m->left = 0;
+    }
+    while (!m->dec && m->left < m->align) {
         /* the next track of the run that has a file */
         int t = m->track + 1;
         close_track(m);
         while (t < m->end && open_track(m, t)) t++;
         if (t >= m->end) { music_stop(m); return 0; }
     }
+    if (m->dec) return next_frame(m, lr);
     unsigned char b[64];
     int a = m->align > (int)sizeof b ? 0 : m->align;
     if (!a || fread(b, 1, (size_t)a, m->f) != (size_t)a) { m->left = 0; return next_frame(m, lr); }
@@ -219,24 +283,64 @@ static int next_frame(music *m, int32_t lr[2])
     return 1;
 }
 
+/* audioqa: the resampler's input - the run's next frame; 0 at its end (the mode is then stopped: the resampler's tail
+ * still comes out), or when the next track of the run is at another rate (its first frame held for a new resampler) */
+static int pull_frame(void *user, float lr[2])
+{
+    music *m = user;
+    int32_t v[2];
+    if (m->mode != MUSIC_PLAYING) return 0;
+    int rate = m->rate;
+    if (!next_frame(m, v)) { m->draining = 1; return 0; }
+    if (m->rate != rate) {
+        m->stash = 1;
+        m->stashed[0] = v[0];
+        m->stashed[1] = v[1];
+        return 0;
+    }
+    lr[0] = (float)v[0];
+    lr[1] = (float)v[1];
+    return 1;
+}
+
+/* the stashed first frame of a track at a new rate, then the run as before */
+static int pull_stashed(void *user, float lr[2])
+{
+    music *m = user;
+    if (m->stash) {
+        m->stash = 0;
+        lr[0] = (float)m->stashed[0];
+        lr[1] = (float)m->stashed[1];
+        return 1;
+    }
+    return pull_frame(user, lr);
+}
+
 void music_mix(music *m, int32_t *acc, int frames, int rate)
 {
-    if (!m || m->mode != MUSIC_PLAYING || rate <= 0) return;
-    for (int i = 0; i < frames && m->mode == MUSIC_PLAYING; i++) {
-        /* the source frames that fall in this output frame, averaged; none (a slower source): the last held */
-        int32_t sum[2] = { 0, 0 }, lr[2];
-        int n = 0;
-        m->phase += (unsigned)m->rate;
-        while (m->phase >= (unsigned)rate) {
-            m->phase -= (unsigned)rate;
-            if (!next_frame(m, lr)) break;
-            sum[0] += lr[0];
-            sum[1] += lr[1];
-            n++;
+    /* audioqa: the track's frames through resamp.c's windowed-sinc filter to the mix's rate (equal rates: as they are),
+     * at 0x478a90's level. Replaces the old averaging (KNOWN_ISSUES: 31 - 38 dB THD+N for 32 / 48 kHz rips) */
+    if (!m || rate <= 0 || (m->mode != MUSIC_PLAYING && !m->draining)) return;
+    float f[2 * 512];
+    while (frames > 0) {
+        int n = frames > 512 ? 512 : frames;
+        if (!m->rs || (!m->stash && resamp_rate_in(m->rs) != m->rate) || resamp_rate_out(m->rs) != rate) {
+            /* a new rate on either side: a new filter (from silence - a track's start) */
+            resamp_free(m->rs);
+            m->rs = m->rate > 0 ? resamp_new(m->rate, rate) : NULL;
+            if (!m->rs) { m->draining = 0; return; }
         }
-        if (n) { m->hold[0] = sum[0] / n; m->hold[1] = sum[1] / n; }
-        acc[i * 2] += (int32_t)((float)m->hold[0] * m->gain);
-        acc[i * 2 + 1] += (int32_t)((float)m->hold[1] * m->gain);
+        memset(f, 0, sizeof(float) * 2 * (size_t)n);
+        int stash = m->stash, got = resamp_run(m->rs, f, n, stash ? pull_stashed : pull_frame, m);
+        for (int i = 0; i < 2 * got; i++) acc[i] += (int32_t)lrintf(f[i] * m->gain);
+        acc += 2 * got;
+        frames -= got;
+        if (got == n) continue;
+        /* the filter's input ended: a track at another rate goes on through a new one, else the run is over */
+        if (m->stash && m->mode == MUSIC_PLAYING) { resamp_free(m->rs); m->rs = NULL; continue; }
+        m->draining = 0;
+        if (m->rs) resamp_reset(m->rs);
+        return;
     }
 }
 
@@ -277,7 +381,7 @@ void music_frame(game *g, float dt)
         m = music_open_game(i76fs_dir(g->fs));
         snd_set_music(g->sound, m);
         if (m && sfx_music_level(g) >= 0) music_set_level(m, sfx_music_level(g));   /* detail: the options' level */
-        if (!m) say(g, "no music folder (or no TrackNN.wav in it)");
+        if (!m) say(g, "no music folder (or no TrackNN.wav / .flac / .ogg / .mp3 in it)");
         else mission_start(g, m);
     }
     if (!m) return;

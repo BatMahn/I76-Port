@@ -421,8 +421,9 @@ static void wheel_step(dyn_car *c, const dyn_world *w, int i, int airborne, floa
     c->wheel[i].travel = r;
 }
 
-/* 0x470030. sliding: the old flags' sliding or just-landed bits (the tipping is then never cut short) */
-static void attitude(dyn_car *c, const dyn_world *w, const float acc[3], int sliding, float dt)
+/* 0x470030. sliding: the old flags' sliding or just-landed bits (the tipping is then never cut short); snap (its fourth
+ * argument, 1 only from 0x475b40): stand on the wheels' plane at once, turned over if it faces down (0x470b38) */
+static void attitude(dyn_car *c, const dyn_world *w, const float acc[3], int sliding, int snap, float dt)
 {
     /* 0x470ca0: the acceleration along the car and across it, as wheel loads */
     float along[3], rest[3];
@@ -486,7 +487,7 @@ static void attitude(dyn_car *c, const dyn_world *w, const float acc[3], int sli
         rotate_by(&t, want, dt);
         for (int i = 0; i < 3; i++) t.pos[i] += (double)(t.fwd[i] * -pz + t.right[i] * -px);
     }
-    if (sliding || !(dot3(c->up, n) > dot3(c->up, t.up))) {
+    if (!snap && (sliding || !(dot3(c->up, n) > dot3(c->up, t.up)))) {
         /* still tipping toward the plane */
         memcpy(c->right, t.right, sizeof t.right);
         memcpy(c->up, t.up, sizeof t.up);
@@ -497,6 +498,8 @@ static void attitude(dyn_car *c, const dyn_world *w, const float acc[3], int sli
         return;
     }
     /* the plane is within this step's reach: stand on it, heading kept */
+    if (snap && n[1] < 0)
+        for (int i = 0; i < 3; i++) n[i] = -n[i];   /* 0x470b3c (far) */
     float f[3] = { c->fwd[0], c->fwd[1], c->fwd[2] };
     if (n[1] > 0.0001f) f[1] = -(n[2] * f[2] + n[0] * f[0]) / n[1];
     l = sqrtf(dot3(f, f));
@@ -753,7 +756,7 @@ void dyn_step(dyn_car *c, const dyn_world *w, float dt, float frame_dt)
     w->ground(w->user, q[0], q[1], q[2], &ground, c->normal);
     c->load = c->normal[1] * c->normal[1] * c->normal[1] * 9.8f;
     if (!(c->flags & DYN_AIRBORNE)) c->last_ground = ground;
-    attitude(c, w, acc, (old & 0x202) != 0, dt);
+    attitude(c, w, acc, (old & 0x202) != 0, 0, dt);
     if ((flags & DYN_SLIDING) && !(old & DYN_DEAD_MASK)) c->flags |= DYN_SLIDING;   /* 0x475c10 */
     else c->flags &= ~(uint32_t)DYN_SLIDING;
     if (speed > 7.65f) c->wear[c->surface & 7] += dt;   /* 0x472814: forward above 7.65 - the surface's damage (wreck.c) */
@@ -930,10 +933,13 @@ static void collide(dyn_car *c, const dyn_world *w, float dt)
 
 /* ---- what the computer's drivers ask of the car ---- */
 
+static void coarse(dyn_car *c, const dyn_world *w, float dt);
+
 void dyn_predict(dyn_car *c, const dyn_world *w, float dt)
 {
     uint32_t flags;
     float speed, acc[3];
+    if (c->far) { coarse(c, w, dt); return; }      /* 0x473590: 0x42b810 -> 0x474750 (far) */
     core(c, w, dt, &flags, &speed, acc);
 }
 
@@ -941,11 +947,12 @@ float dyn_friction(const dyn_car *c, const dyn_world *w) { return friction(c, w)
 float dyn_grip_sum(const dyn_car *c) { return sum_grip(c); }
 
 /* 0x474eb0: the largest throttle (dir = 1) or brake (dir = -1) that does not break the tyres loose, found by six
- * halvings against the drive force (0x474bf0). The original skips the search for cars too far away to matter
- * (0x42b810) and hands back dir itself; the port always searches */
+ * halvings against the drive force (0x474bf0). Skipped for a car far from the camera (0x42b810: c->far, far.c),
+ * which gets dir itself */
 float dyn_max_throttle(dyn_car *c, const dyn_world *w, float dir)
 {
     if (c->heli) return dir;                       /* 0x474ecc: class 9 hands back its argument (heli.c) */
+    if (c->far) return dir;                        /* 0x474ec6: 0x42b810, far from the camera (far.c) */
     float cur = dir * 0.5f, step = cur, best = 0;
     for (int i = 0; i < 6; i++) {
         int spin = 0;
@@ -967,9 +974,113 @@ float dyn_max_steer(const dyn_car *c, const dyn_world *w)
     float sum = sum_grip(c), flat = sum * 7.84f;
     float hold = friction(c, w) * c->load * c->suspension * sum * 0.25f, r;
     if (c->heli) return 1.0f;                      /* 0x474fe5: class 9 (heli.c) */
+    if (c->far) return 1.0f;                       /* 0x474fdf: 0x42b810, far from the camera (far.c) */
     if (c->speed < 0.0001f) return 1.0f;
     float turn = c->turn * c->speed * c->speed;
     r = turn > flat ? hold / flat : hold / turn;
     return r > 1.0f ? 1.0f : r;
 }
 
+
+/* ---- the coarse step for a car far from the camera (the "far" work; 0x429c70 -> 0x473440, far.c chooses) ---- */
+
+/* 0x474750: one step of the whole frame with no wheels, no terrain and no collisions. The car goes where it points
+ * at its speed, pushed along by 0x474bf0 and across by the yaw rate 0x4759b0 asks for (0x471730), then is laid level
+ * on its normal (0x452170 - the coarse step keeps that at (0, 1, 0)) and turned about its middle by yaw x dt
+ * (0x451820, 0x4527c0). Neither the grip flags 0x474bf0 / 0x4759b0 hand back nor the fade are looked at. Also the
+ * drivers' look ahead for a far car (0x473590), on a copy */
+static void coarse(dyn_car *c, const dyn_world *w, float dt)
+{
+    float thr = c->throttle;
+    if (c->ebrake || !c->mode) thr = -1.0f;                  /* 0x474764 */
+    if (thr < 0 && c->brake_boost) thr *= 2.0f;              /* 0x474788: strictly below 0 (bits above 0x80000000) */
+    c->flags &= 0xfffffdf9u;                                 /* 0x4747b6: not sliding, not in the air, not landed */
+    c->angvel[0] = c->angvel[1] = c->angvel[2] = 0;          /* 0x4747c3 */
+    float s = c->speed;
+    if (s == 0 && !(thr > 0)) {                              /* 0x4747ec: standing and not driven: nothing moves */
+        c->vel[0] = c->vel[1] = c->vel[2] = 0;
+        c->speed = 0;
+        return;
+    }
+    float F[3] = { c->fwd[0], c->fwd[1], c->fwd[2] }, vel0[3] = { c->vel[0], c->vel[1], c->vel[2] };
+    if (dot3(vel0, F) < 0) s = -s;                           /* 0x47489b */
+    int spin = 0;
+    float fade = 1.0f;
+    /* 0x4748d5: the throttle as set (+0xe4), not the brake made of it above; not tilted; the flags as now */
+    float push = drive(c, w, c->throttle, 0, F, c->flags, &spin);
+    float yaw = steering(c, w, s, &spin, &fade);             /* 0x4748f4 */
+    float P[3] = { (float)c->pos[0], (float)c->pos[1], (float)c->pos[2] }, Q[3], V[3], A[3];
+    float k = -(yaw * s);                                    /* 0x47497b */
+    for (int i = 0; i < 3; i++) {
+        Q[i] = P[i];
+        V[i] = F[i] * s;
+        A[i] = c->right[i] * k + F[i] * push;
+    }
+    for (int i = 0; i < 3; i++) {                            /* 0x471730 */
+        float da = A[i] * dt;
+        Q[i] += (da * 0.5f + V[i]) * dt;
+        V[i] += da;
+    }
+    if (thr < 0 && dot3(vel0, V) < 0) {                      /* 0x4749f7: braked through a stop */
+        V[0] = V[1] = V[2] = 0;
+        s = 0;
+        memcpy(Q, P, sizeof Q);
+    } else {
+        s = sqrtf(dot3(V, V));                               /* 0x474ab0 */
+        if (!(thr > 0) && !(s >= 1.0f)) {                    /* 0x474ab8: not driven and under 1: stopped */
+            s = 0;
+            V[0] = V[1] = V[2] = 0;
+        } else if (dot3(V, F) < 0) {
+            s = -s;                                          /* 0x474b16 */
+        }
+    }
+    /* 0x452170(normal, F): right = unit(n x F), up = n, forward = right x n */
+    const float *u = c->normal;
+    float r[3] = { u[1] * F[2] - u[2] * F[1], u[2] * F[0] - u[0] * F[2], u[0] * F[1] - u[1] * F[0] };
+    float l = (float)(1.0 / sqrt((double)dot3(r, r)));      /* 0x4529a0 */
+    for (int i = 0; i < 3; i++) r[i] *= l;
+    memcpy(c->right, r, sizeof r);
+    memcpy(c->up, u, sizeof c->up);
+    c->fwd[0] = r[1] * u[2] - r[2] * u[1];
+    c->fwd[1] = r[2] * u[0] - r[0] * u[2];
+    c->fwd[2] = r[0] * u[1] - r[1] * u[0];
+    /* 0x451820(-(yaw x dt)) in front of it (0x4527c0) */
+    float ang = -(yaw * dt), sn = sinf(ang), cs = cosf(ang);
+    const float ry[3][3] = { { cs, 0, -sn }, { 0, 1, 0 }, { sn, 0, cs } };
+    rows_mul(ry, c->right, c->up, c->fwd);
+    for (int i = 0; i < 3; i++) c->pos[i] = (double)Q[i];
+    memcpy(c->vel, V, sizeof V);
+    c->angvel[1] = yaw;                                      /* 0x4748f1: 0x4759b0 wrote it to +0xcc */
+    c->speed = s;                                            /* signed here; 0x473440 keeps its size */
+}
+
+void dyn_coarse(dyn_car *c, const dyn_world *w, float dt)
+{
+    /* 0x473440 */
+    c->flags &= ~(uint32_t)DYN_SLIDING;                      /* 0x475c10(ent, flags, 0) (and the rear tyres' 0x4301f0) */
+    if (!(c->flags & DYN_COARSE)) {
+        c->normal[0] = c->normal[2] = 0;                     /* 0x473473: the first coarse step lays the car level */
+        c->normal[1] = 1.0f;
+        c->load = 9.8f;
+    }
+    coarse(c, w, dt);
+    float s = c->speed;
+    c->speed = fabsf(s);                                     /* 0x4734d9 */
+    c->inv_speed = c->speed > 0.0001f ? 1.0f / c->speed : 1e30f;
+    c->surface = 2;                                          /* 0x47350a */
+    c->normal[0] = c->normal[2] = 0;
+    c->normal[1] = 1.0f;
+    c->flags |= DYN_COARSE;                                  /* 0x47353d */
+    /* 0x42f640(engine, +0xe4, the signed speed, the flags, +0xe8 < 0, +0x104) with the frame's whole dt */
+    engine(c, c->throttle, s, c->flags, c->direction < 0, c->mode, dt);
+}
+
+void dyn_uncoarse(dyn_car *c, const dyn_world *w, float frame_dt)
+{
+    /* 0x475b40: set down on the ground under its place with that ground's normal, then 0x470030(ent, 0, 0, 1, dt) */
+    float ground, zero[3] = { 0, 0, 0 };
+    w->ground(w->user, (float)c->pos[0], (float)c->pos[1], (float)c->pos[2], &ground, c->normal);
+    c->pos[1] = ground;
+    attitude(c, w, zero, 0, 1, frame_dt);
+    c->flags &= ~(uint32_t)DYN_COARSE;                       /* 0x475bf1 */
+}

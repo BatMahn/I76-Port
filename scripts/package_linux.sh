@@ -8,7 +8,7 @@ VERSION=$1
 ARCH=$2
 case $ARCH in x86_64) DEBARCH=amd64 ;; aarch64) DEBARCH=arm64 ;; *) echo "unknown arch $ARCH" >&2; exit 1 ;; esac
 : "${SDL3_DIR:?set SDL3_DIR to the SDL3 prefix}"
-BINS="i76 i76view i76tool i76sim i76shot"
+BINS="i76splash i76 i76view i76tool i76sim i76shot"   # splash: i76splash, the launcher, is what the menu entry starts
 DOCS="README.md FOLDER_SETUP.md KNOWN_ISSUES.md CHANGELOG.md ASSUMPTIONS.md THIRD_PARTY.md LICENSE"
 rm -rf dist && mkdir -p dist
 
@@ -33,8 +33,8 @@ cat > $D/usr/share/applications/i76-port.desktop <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Interstate '76 port
-Comment=Native port of Interstate '76 (needs your own copy of the game in ~/I76-game)
-Exec=i76
+Comment=Native port of Interstate '76 (needs your own copy of the game: the launcher asks for its folder)
+Exec=i76splash
 Terminal=false
 Categories=Game;
 DESKTOP
@@ -51,8 +51,9 @@ Priority: optional
 Homepage: https://github.com/BatMahn/I76-Port
 Description: native port of Interstate '76 (early work in progress)
  A reimplementation of Interstate '76 (1997) rebuilt from the original I76.EXE.
- Very early stage: no menus yet. Needs your own copy of the game in ~/I76-game
- (see /usr/share/doc/i76-port/FOLDER_SETUP.md). SDL3 is included.
+ Very early stage. The menu entry starts the launcher (the CD's SPLASH.EXE rebuilt),
+ which starts the game. Needs your own copy of the game (~/I76-game, or the folder
+ the launcher asks for; /usr/share/doc/i76-port/FOLDER_SETUP.md). SDL3 is included.
 CONTROL
 dpkg-deb --root-owner-group --build $D dist/i76-port_${VERSION}_$DEBARCH.deb
 rm -rf $D $Z

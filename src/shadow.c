@@ -122,6 +122,61 @@ void shadow_light(float out[3], int day, const float sun[3], float strength, con
     for (int a = 0; a < 3; a++) out[a] = (float)(d[a] * k);
 }
 
+/* fidrender: 0x43b690's rows (0x43b8a7 .. 0x43b937): for each colour, v_0 = its HSV value and v_k = v_(k-1) + step stored
+ * as a float, each through 0x43baf0 and the nearest palette entry (squared distance over the floats 0x5ae550, the
+ * first of equals; the index register is not reset, but a search always finds one); then 0x43ba09 .. 0x43bad7 */
+void shadow_bright(uint8_t rows[16 * 256], const uint8_t *pal)
+{
+    float pf[256][3];
+    for (int i = 0; i < 256; i++)
+        for (int k = 0; k < 3; k++) pf[i][k] = (float)((double)pal[i * 3 + k] * (double)0.00392157f);
+    for (int c = 0; c < 256; c++) {
+        float r = pf[c][0], g = pf[c][1], b = pf[c][2];
+        float mx = r, mn = r;
+        if (g > r) mx = g;
+        if (mx < b) mx = b;
+        if (g < r) mn = g;
+        if (mn > b) mn = b;
+        float s = fabsf(mx) > 0.0001f ? (mx - mn) / mx : 0.0f, delta = mx - mn, h;
+        if (fabsf(s) < 0.0001f) h = -1.0f;
+        else {
+            double hd;
+            if (fabsf(r - mx) < 0.0001f) hd = ((double)g - b) / delta;
+            else if (fabsf(g - mx) < 0.0001f) hd = ((double)b - r) / delta + 2.0;
+            else hd = ((double)r - g) / delta + 4.0;
+            h = (float)hd;
+            h = h * 60.0f;
+            if (h < 0) h += 360.0f;
+        }
+        float step = 0.35f;
+        if ((double)mx + (double)0.35f > (double)0.95f) step = 0.95f - mx;
+        step = step * 0.0625f;
+        float v = mx, or_ = r, og = g, ob = b;
+        for (int k = 0; k < 16; k++) {
+            hsv_rgb(h, s, v, &or_, &og, &ob);   /* the outputs are the colour's own variables (esp+0x18 ..) */
+            float best = 1e6f;
+            int idx = 0;
+            for (int i = 0; i < 256; i++) {
+                double dr = (double)or_ - pf[i][0], dg = (double)og - pf[i][1], db = (double)ob - pf[i][2];
+                double d2 = dr * dr + dg * dg + db * db;
+                if (d2 < best) { best = (float)d2; idx = i; }
+            }
+            rows[k * 256 + c] = (uint8_t)idx;
+            v = (float)((double)step + v);
+        }
+    }
+    for (int c = 0xe0; c < 0xf0; c++) {
+        float best = 1e6f;
+        int idx = 0;
+        for (int i = 0; i < 256; i++) {
+            double dr = (double)pf[c][0] - pf[i][0], dg = (double)pf[c][1] - pf[i][1], db = (double)pf[c][2] - pf[i][2];
+            double d2 = dr * dr + dg * dg + db * db;
+            if (d2 < best) { best = (float)d2; idx = i; }
+        }
+        for (int k = 0; k < 16; k++) rows[k * 256 + c] = (uint8_t)idx;
+    }
+}
+
 /* ---- 0x4a3870: the ground plane under a part ---- */
 
 /* 0x4a35c0(out, p, q): p over the ground and q under it, else none; then ten halvings, the first middle within 0.2

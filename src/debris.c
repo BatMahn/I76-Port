@@ -13,6 +13,7 @@
 #include "defs.h"
 #include "fx.h"
 #include "game.h"
+#include "gunmodel.h"
 #include "tex.h"
 
 #define PIECES    150       /* 0x45ada0: 0x96 records of class 53 (0x44 bytes) */
@@ -121,6 +122,7 @@ typedef struct {
     char     frame[5][6][4][9];     /* the slot's .TMT frames 0 .. 3 */
     /* wheels (slots 0 .. 5, WLOC) */
     int      fitted[6], wstate[6], off[6], blown[6];
+    int      gun_off[6];            /* fidrender: weapon j's component (10 + j) thrown off: its flag bit 0 */
     int      wn[6], wfirst[6];      /* its scene models */
     char     wname[6][PIECE_MDL][2][9];   /* intact / destroyed (WDF groups side x 8 + 0 / + 1) */
     mat      wlocal[6][PIECE_MDL];  /* each model in the wheel's frame */
@@ -611,6 +613,77 @@ static void wheel_off(game *g, int ent, dcar *c)
     d->st.wheels_off++;
 }
 
+/* fidrender: 0x42c580's case 1 (0x42cb87): a weapon off. From slot 10 + rand() % 6 on, the first component there and
+ * not hidden (flag bit 0), else nothing; its place in the car (0x42e850) made unit length, x 15, turned into the world
+ * (0x452740 with the car's matrix) is the velocity; a new entity "v-chnk" (0x41f320) at the component's world matrix
+ * (0x42e6d0) takes the component's children of class 0x3f (the GGEO's gun parts, 0x41fad0 / 0x41fa20) and is thrown
+ * as a piece (0x45b760 mode 0: its tree's models, the middle of their box its centre); the component is hidden. The
+ * port's component is the car's weapon j (combat.c's component 10 + j) and its children the models its gun added to
+ * the car (gunmodel.h) */
+static void gun_off(game *g, int ent, dcar *c)
+{
+    debris_sys *d = g->debris;
+    int s0 = drand(d) % 6, j = s0, first = 0, n = 0, hp, hpm, a, b;
+    float hard[12], x;
+    for (;;) {
+        if (!c->gun_off[j] && combat_weapon_comp(g, ent, j, &hp, &hpm, &a, &b, &x)) break;
+        j = (j + 1) % 6;
+        if (j == s0) return;
+    }
+    n = gunmodel_get(g, ent, j, &first, hard);
+    if (!n) {   /* no models (a type-4 hardpoint builds none): an empty tree - 0x45b760 drops it */
+        c->gun_off[j] = 1;
+        return;
+    }
+    mat car = ent_mat(g, ent), hm = mfrom(hard, hard + 3, hard + 6, hard + 9), wm = mmul(&car, &hm);
+    float l = sqrtf(hard[9] * hard[9] + hard[10] * hard[10] + hard[11] * hard[11]), k = l > 0 ? 15.0f / l : 0.0f;
+    float vl[3] = { hard[9] * k, hard[10] * k, hard[11] * k }, v[3];
+    mdir(&car, vl, v);
+    piece *p = piece_new(d);
+    piece_place(p, &wm);
+    p->paint = c->id;
+    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+    for (int m = 0; m < n && p->nm < PIECE_MDL; m++) {
+        char name[17];
+        float lc[12];
+        if (scene_object_model_info(g->scn, c->id, first + m, name, lc)) continue;
+        scene_object_model_hide(g->scn, c->id, first + m, 1);   /* gone from the car */
+        const geo_model *gm = scene_model(g->scn, name);
+        if (!gm) continue;
+        /* the model's frame in the component's: hm's rows are orthonormal, so its inverse is its transpose */
+        mat ol = mfrom(lc, lc + 3, lc + 6, lc + 9), in;
+        float dp[3] = { ol.p[0] - hm.p[0], ol.p[1] - hm.p[1], ol.p[2] - hm.p[2] };
+        const float *rows[3] = { ol.r, ol.u, ol.f };
+        float *outs[3] = { in.r, in.u, in.f };
+        for (int r = 0; r < 3; r++)
+            for (int q = 0; q < 3; q++) {
+                const float *ax = q == 0 ? hm.r : q == 1 ? hm.u : hm.f;
+                outs[r][q] = rows[r][0] * ax[0] + rows[r][1] * ax[1] + rows[r][2] * ax[2];
+            }
+        for (int q = 0; q < 3; q++) {
+            const float *ax = q == 0 ? hm.r : q == 1 ? hm.u : hm.f;
+            in.p[q] = dp[0] * ax[0] + dp[1] * ax[1] + dp[2] * ax[2];
+        }
+        snprintf(p->model[p->nm], 9, "%.8s", name);
+        p->local[p->nm] = in;
+        for (int v2 = 0; v2 < gm->nvert; v2++) {
+            float q[3];
+            mpoint(&in, gm->pos + v2 * 3, q);
+            for (int ax = 0; ax < 3; ax++) {
+                if (q[ax] < lo[ax]) lo[ax] = q[ax];
+                if (q[ax] > hi[ax]) hi[ax] = q[ax];
+            }
+        }
+        p->nm++;
+    }
+    c->gun_off[j] = 1;                             /* 0x42cdc9: the component's flag bit 0 */
+    if (!p->nm || !(hi[0] > lo[0] || hi[1] > lo[1] || hi[2] > lo[2])) { p->used = 0; return; }
+    for (int ax = 0; ax < 3; ax++) p->centre[ax] = (lo[ax] + hi[ax]) * 0.5f;
+    p->end = g->time + 15.0;
+    launch(d, p, v);
+    d->st.thrown++;
+}
+
 /* 0x42c580(ent, 0): the wreck's tail, rand() & 15 */
 static void tail(game *g, int ent, dcar *c)
 {
@@ -622,9 +695,7 @@ static void tail(game *g, int ent, dcar *c)
         wheel_off(g, ent, c);
         break;
     case 1:
-        /* a weapon off (slot 10 + rand() % 6, 15 along its place in the car, "v-chnk"): the port draws no
-         * weapons on cars - only the draw */
-        (void)drand(d);
+        gun_off(g, ent, c);
         break;
     case 2: case 3:
         /* each part straight under the car (newest child first: 0x41fa20), half the time, 0x45b3f0 */
@@ -895,6 +966,9 @@ void debris_draw(game *g, swr_target *t, const swr_camera *c, float radius)
     for (int i = 0; i < d->nfl; i++) {
         const flash *f = &d->fl[i];
         if (!f->on || f->ent < 0 || f->ent >= g->nent) continue;
+        /* glitch: the flash's parts are entities under the gun's muzzle (0x493300), in the car's tree - 0x424550
+         * leaves the whole object the cockpit follows out of the draw list (0x4247f3), its flashes too */
+        if (g->ent[f->ent].scene_id >= 0 && g->ent[f->ent].scene_id == scene_hidden_object(g->scn)) continue;
         const flash_def *fd = &d->fdef[f->def];
         mat car = ent_mat(g, f->ent), w = mmul(&car, &f->m);
         float dx = w.p[0] - c->pos[0], dy = w.p[1] - c->pos[1], dz = w.p[2] - c->pos[2];
@@ -906,10 +980,24 @@ void debris_draw(game *g, swr_target *t, const swr_camera *c, float radius)
         if (fd->ntex) lower(to, fd->names[k < fd->ntex ? k : fd->ntex - 1], sizeof to);
         for (int q = 0; q < fd->nparts; q++) {
             int first = q == fd->nparts - 1;
-            scene_draw_effect(g->scn, t, c, fd->part[q], w.r, w.u, w.f, w.p, first && fd->ntex ? fd->tex : NULL,
-                              first && fd->ntex ? to : NULL);
+            /* fidrender: into the car's face tree (the flash is a child of the gun, 0x493300) */
+            scene_draw_attached(g->scn, t, c, g->ent[f->ent].scene_id, fd->part[q], w.r, w.u, w.f, w.p,
+                                first && fd->ntex ? fd->tex : NULL, first && fd->ntex ? to : NULL);
         }
     }
+}
+
+/* fidrender: flash k's place in the world while it is shown (0x454940 gives the flash's entity a point light of 25,
+ * 0x43a1f0, which 0x454a60 takes away when the frames end); -1 past the last flash, 1 when it is not shown */
+int debris_flash_get(const game *g, int k, float pos[3])
+{
+    const debris_sys *d = g->debris;
+    if (!d || k < 0 || k >= d->nfl) return -1;
+    const flash *f = &d->fl[k];
+    if (!f->on || f->ent < 0 || f->ent >= g->nent) return 1;
+    mat car = ent_mat(g, f->ent), w = mmul(&car, &f->m);
+    for (int i = 0; i < 3; i++) pos[i] = w.p[i];
+    return 0;
 }
 
 /* ---- the harness ---- */

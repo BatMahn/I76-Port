@@ -64,7 +64,7 @@ int main(int argc, char **argv)
         in.down = placed;
         in.fire = placed && died < 0 ? 0xffu : 0;
         game_tick(g, &in, 1.0f / 30.0f);
-        { int16_t pcm[735]; snd_mix(g->sound, pcm, 735); }   /* as i76sim: the radio's clips play out */
+        { int16_t pcm[2 * 735]; snd_mix(g->sound, pcm, 735); }   /* as i76sim: the radio's clips play out (audioqa: 2 x 735 - stereo) */
         for (; seen < g->log_total; seen++) {
             unsigned back = g->log_total - seen;
             if (back <= (unsigned)g->nlog) printf("  [%6.2f] %s\n", g->time, g->log[g->nlog - (int)back]);

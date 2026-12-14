@@ -166,7 +166,9 @@ static const char cmp_magic[8] = { 'I', '7', '6', 'P', 'C', 'M', 'P', '1' };
 int bm_cmp_write(const char *path, const bm_trip *t)
 {
     int np = t->npart < 0 ? 0 : t->npart > BM_PARTS ? BM_PARTS : t->npart;
-    size_t len = 8 + 4 + t->carlen + 4 + (size_t)np * 52;
+    /* carry: after the parts "CRY1", each part's catalogue code (16 bytes), armour[4] and chassis[4] - a .cmp
+     * without it (an earlier port's) reads with no codes and armour / chassis 0 */
+    size_t len = 8 + 4 + t->carlen + 4 + (size_t)np * 52 + 4 + (size_t)np * 16 + 32;
     uint8_t *d = calloc(1, len);
     if (!d) return -1;
     memcpy(d, cmp_magic, 8);
@@ -184,6 +186,10 @@ int bm_cmp_write(const char *path, const bm_trip *t)
         wr32(q + 44, (uint32_t)p->full);
         wr32(q + 48, (uint32_t)p->slot);
     }
+    memcpy(q, "CRY1", 4);
+    q += 4;
+    for (int i = 0; i < np; i++, q += 16) memcpy(q, t->part[i].code, slen(t->part[i].code, 15));
+    for (int k = 0; k < 4; k++) { wr32(q + 4 * k, (uint32_t)t->armour[k]); wr32(q + 16 + 4 * k, (uint32_t)t->chassis[k]); }
     int r = spill(path, d, len);
     free(d);
     return r;
@@ -216,6 +222,12 @@ int bm_cmp_read(const char *path, bm_trip *t)
         p->slot = (int32_t)rd32(q + 48);
     }
     t->npart = (int)np;
+    size_t at = 16 + cl + (size_t)np * 52;   /* carry: the trailer, when there is one */
+    if (at + 4 + (size_t)np * 16 + 32 <= len && !memcmp(d + at, "CRY1", 4)) {
+        q = d + at + 4;
+        for (uint32_t i = 0; i < np; i++, q += 16) { memcpy(t->part[i].code, q, 15); t->part[i].code[15] = 0; }
+        for (int k = 0; k < 4; k++) { t->armour[k] = (int32_t)rd32(q + 4 * k); t->chassis[k] = (int32_t)rd32(q + 16 + 4 * k); }
+    }
     free(d);
     return 0;
 }

@@ -17,7 +17,7 @@
  * The art and the rules are the original's; the port's own parts (listed in ASSUMPTIONS.md) are the notepad's
  * typeface (the original's is the Windows TrueType "Lee"; here BASE6X7.FNT at twice its size), the script's message
  * lines and the mission-end banner (game_hud's), and the things the port does not have: the damage diagram's
- * internal components, the rear-view mirror (0x471390) and the 3D dashboard of the in-car view. The weapons' diodes
+ * internal components (cockpit: now drawn, 0x4274d0) and the 3D dashboard and rear-view mirror (dash.c). The weapons' diodes
  * follow their hit points (0x456c10) and the specials panel shows the car's add-ons (0x42dfc0 / 0x42d9d0: diode,
  * label, uses).
  */
@@ -52,4 +52,7 @@ void hud_get_state(const hud *h, hud_state *out);
  * textures themselves (0x426410 finds the parts by them, 0x4819f0 / 0x481420 paint into them). NULL if the hud does
  * not paint that one at its present resolution */
 const uint8_t *hud_panel(const hud *h, const char *tex, int *w, int *hgt);
+/* cockpit: dash.c's rear-view mirror picture for the 2D gauges' ninth piece (0x471040 -> 0x4279c0: 0x5e2a80 while the
+ * mirror is on), as the mirror part's texture holds it (rows bottom first, w x hgt); NULL: none this frame */
+void hud_mirror(hud *h, const uint8_t *pix, int w, int hgt);
 #endif

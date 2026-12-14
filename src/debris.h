@@ -58,6 +58,8 @@ void debris_chunk(struct game *g, const char *name, const float at[3], const flo
 void debris_structure_part(struct game *g, int ent, int k);
 /* combat.c 0x458710 -> 0x454940: weapon w (0 ..) of ent fires; xdf the GDF's muzzle flash, m the muzzle in the car */
 void debris_muzzle_flash(struct game *g, int ent, int w, const char *xdf, const float m[12]);
+/* fidrender: flash k's world place while shown (0 shown, 1 not, -1 past the last) - its night light (light_game.c) */
+int debris_flash_get(const struct game *g, int k, float pos[3]);
 
 /* the harness */
 typedef struct { int pieces, live, chunks, wheels_off, thrown, structure_thrown, flashes, skins, wheel_states, tails; } debris_stats;

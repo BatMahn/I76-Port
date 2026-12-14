@@ -57,9 +57,18 @@
  *
  * - The driver's arms (classes 0x20 / 0x21; hands.h): out of the side window while glancing right or left.
  *
- * Not rebuilt: the hand guns (0x433e40, the class 0x2b / 0x2c points), the cockpit sounds 0x481c10 starts, damage states of the dashboard's parts, the headlight mask
- * (VLOC 0x26), the 2D dashboard's mirror bitmap (0x471040), the mirror's cheaper mode (option 0x5e14dd = 1: objects
- * only), the script's pushCam / popCam sharing the camera stack.
+ * - (cockpit) The wind (0x481c10): ADWIND.WAV as a shared loop at the followed object in every view but the cockpit and
+ *   the binoculars (the script's camera too), let go in those two. The mirror's option 0x5e14dd (0x471390): 0 no
+ *   view, 1 the objects only on a clear of index 0xea (scene_draw_objects), 2 the whole scene; its picture is handed
+ *   to the 2D gauges as their ninth piece (0x471040 -> 0x4279c0, hud_mirror). The view's kind is left in
+ *   game.view_kind for hud.c's radar (0x4208f0 draws only in kind 0).
+ *
+ * The dashboard parts' VGEO damage states (groups 16 .. 19, 0x482f20) name the same models in states 0 - 2 in all 31
+ * VDFs with cockpit parts (null in state 3, the hulk), so they change nothing on the dashboard; what it shows of
+ * damage is the damage diagram's panel (hud.c: 0x427090, 0x4274d0).
+ *
+ * Not rebuilt: the hand guns (0x433e40, the class 0x2b / 0x2c points), the headlight mask (VLOC 0x26), the script's
+ * pushCam / popCam sharing the camera stack.
  */
 #ifndef I76_DASH_H
 #define I76_DASH_H
@@ -84,7 +93,7 @@ enum {
 dash *dash_new(game *g, int dash3d);
 void dash_free(dash *d);
 /* detail: the Rear Mirror option (0x5e14dd: 0 off, 1 low, 2 high) at the start - 0 leaves the mirror off (0x471060);
- * low's objects-only view (0x471390 mode 1) is not rebuilt: low draws as high */
+ * low draws only the objects (0x471390 mode 1), high the terrain, roads and sky too */
 void dash_mirror_option(dash *d, int option);
 /* 0x407010: the view for a code (see above). 0 when done; 1 when the original's own rules refuse it (binoculars
  * outside the cockpit, PRESET_VIEW_5 without a shot in flight, 11 / 12 without a radar target, the stack full); -1

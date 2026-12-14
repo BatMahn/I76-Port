@@ -53,12 +53,13 @@ typedef struct {
     uint32_t flags;            /* +0x38 */
 } bm_entry;
 
-typedef struct { char name[32]; int32_t type, where, cond, full, slot; } bm_part;
+typedef struct { char name[32]; int32_t type, where, cond, full, slot; char code[16]; /* carry */ } bm_part;
 typedef struct {
     uint8_t *car;              /* the .VCF; malloc'd by bm_cmp_read */
     size_t   carlen;
     bm_part  part[BM_PARTS];
     int      npart;
+    int32_t  armour[4], chassis[4];   /* carry: the shell's 0x1008ba68 / 0x1008ba50 */
 } bm_trip;
 
 typedef struct { uint8_t record[64], detail[14], audio[6]; uint32_t flags; } bm_plyr;

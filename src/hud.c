@@ -18,8 +18,10 @@
 #include "defs.h"
 #include "radar.h"
 #include "radarcam.h"
+#include "sfx.h"
 #include "special.h"
 #include "tex.h"
+#include "wreck.h"
 
 typedef struct { int w, h; uint8_t *p; } himg;   /* palette indices, rows top first */
 
@@ -59,6 +61,8 @@ struct hud {
     int     speed_frame, rpm_frame;
     float   mph, rpm, heading;
     float   armour_scale[8];   /* 100 / starting value (0x425e50) */
+    float   comp_scale[7];     /* cockpit: the components' 100 / maximum (0x425e50: 0x54f8cc, 0x550170, 0x54fa08 ..) */
+    int     comp_scaled[7];
     /* weapons panel */
     int     nslot, nweap;
     int     wfamily[WG_WEAPONS], windex[WG_WEAPONS];   /* by the car's weapon (combat.c's order) */
@@ -72,6 +76,8 @@ struct hud {
     int     sp_diode[HUD_SPSLOTS], sp_label[HUD_SPSLOTS], sp_digit[HUD_SPSLOTS][4];
     /* radar (0x41ff50: range 1, on; 0x41fff0: sweep record, 29 steps to the turn) */
     int     range, sweep, sweep_prev, steps, radar_drawn;
+    int     frame30, radar_off;   /* fidrender: 0x4208f0's frame 30 (zradf030): the radar camera's flag on the sweep, or the radar off */
+    int     growled;          /* cockpit: 0x4d3aa0, CGROWL.WAV played since contacts appeared (0x41fbc0 clears it) */
     double  sweep_time;
     contact con[HUD_CONTACTS];
     int     ncon;
@@ -79,6 +85,8 @@ struct hud {
     himg    radar;            /* this frame's radar picture */
     struct radarcam *rcam;    /* radarcam.c: 0x4210b0's view through the turret gun */
     int     have_radar;
+    himg    mirror;           /* cockpit: dash.c's mirror picture, upright (0x5e2a80 through 0x43d910 mode 5) */
+    int     have_mirror;
     uint32_t seed;            /* MSVC rand(), for the panels' housings (0x4561f0, 0x42dfc0) */
     int     ok_vdf;
 };
@@ -428,6 +436,7 @@ static void special_row(hud *h, const game *g, int k, int draw)
 static void build(hud *h, const game *g, int lo)
 {
     h->lo = lo;
+    img_free(&h->mirror);
     img_free(&h->sy); img_free(&h->cm); img_free(&h->gear); img_free(&h->bk); img_free(&h->bks);
     /* 0x426410: the names by 0x4d4b8c (0x4d48c8 + 13 x index) */
     h->have_sy = !load_panel(h, &h->sy, lo ? "zsy_320.map" : "zsy_.map");
@@ -509,6 +518,7 @@ void hud_free(hud *h)
     for (int i = 0; i < h->ncache; i++) img_free(&h->cache[i].img);
     for (int i = 0; i < h->ntab; i++) free(h->tab[i].el);
     free(h->tab);
+    img_free(&h->mirror);
     img_free(&h->sy); img_free(&h->cm); img_free(&h->gear); img_free(&h->bk); img_free(&h->bks); img_free(&h->radar);
     radarcam_free(h->rcam);
     free(h);
@@ -537,17 +547,41 @@ static void systems(hud *h, const game *g)
                 snprintf(src, sizeof src, "%s%s", nm(h, part[k]), part_state[s].suffix);
                 put(h, &h->sy, map, nm(h, part[k]), src);
                 h->sys_last[k] = s;
+                if (s == 4) sfx_dashboard(g, "cwstat.wav");   /* 0x4271ea ..: entering "_drk", 0x4765d0(0x4d5280) */
             }
-    /* components (engine, suspension, brakes, four tyres): the port does not model them, so they stay whole - the
-     * "_off" state that 0x4274d0 draws at 100 percent */
+    /* components (0x4274d0; cockpit): engine +0x3c4 (0x42f480), suspension +0x3c8 (0x430650), brakes +0x3cc
+     * (0x4304a0), the tyres +0x3b8 / +0x3bc / +0x3a8 / +0x3ac (0x42fd90: wheel slots 4, 5, 0, 1) - their hit points
+     * x 100 / the maximum the first paint saw (0x425e50) + 0.5, ftol, against the same five state rows (0x4d46e8 ..,
+     * the tyres all 0x4d4850's "3tire_*"); a part redrawn when its state changes; entering "_drk" plays CWSTAT.WAV
+     * and the part's voice (0x4d52b0 GDSGC21 engine, 0x4d52a4 GDSGC24 suspension, 0x4d5298 GDSGC23 brakes,
+     * 0x4d528c GDSGC22 every tyre) through 0x4765d0 */
     static const char *const comp[7] = { "3engine", "3suspen", "3brakes", "3rrtire", "3rltire", "3frtire", "3fltire" };
     static const char *const comp_art[7] = { "3engine", "3suspen", "3brakes", "3tire", "3tire", "3tire", "3tire" };
-    for (int k = 0; k < 7; k++)
-        if (h->comp_last[k] != 0) {
-            snprintf(src, sizeof src, "%s%s", nm(h, comp_art[k]), part_state[0].suffix);
-            put(h, &h->sy, map, nm(h, comp[k]), src);
-            h->comp_last[k] = 0;
+    static const char *const comp_voice[7] = { "gdsgc21.wav", "gdsgc24.wav", "gdsgc23.wav", "gdsgc22.wav", "gdsgc22.wav",
+                                               "gdsgc22.wav", "gdsgc22.wav" };
+    static const int comp_slot[7] = { 7, 8, 9, 4, 5, 0, 1 };
+    int hp[10], hp_max[10];
+    if (!wreck_components(g, g->player, hp, hp_max)) return;
+    for (int k = 0; k < 7; k++) {
+        int sl = comp_slot[k];
+        if (hp_max[sl] < 0) { val[k] = -1; continue; }   /* an empty slot: drawn never (0x42fd90 leaves the values unset) */
+        if (!h->comp_scaled[k]) {
+            h->comp_scale[k] = hp_max[sl] ? 100.0f / (float)hp_max[sl] : 0;
+            h->comp_scaled[k] = 1;
         }
+        val[k] = (int)((float)hp[sl] * h->comp_scale[k] + 0.5f);
+    }
+    for (int s = 0; s < 5; s++)
+        for (int k = 0; k < 7; k++)
+            if (part_state[s].lo <= val[k] && val[k] <= part_state[s].hi && h->comp_last[k] != s) {
+                snprintf(src, sizeof src, "%s%s", nm(h, comp_art[k]), part_state[s].suffix);
+                put(h, &h->sy, map, nm(h, comp[k]), src);
+                h->comp_last[k] = s;
+                if (s == 4) {
+                    sfx_dashboard(g, "cwstat.wav");
+                    sfx_dashboard(g, comp_voice[k]);
+                }
+            }
 }
 
 /* the contacts (radar.c: 0x4202d0) and the sweep of 0x4208f0. Returns 1 when the picture is to be painted again: the
@@ -582,29 +616,43 @@ static int radar_follow(hud *h, const game *g)
         if (f >= 30) f -= 30;
         else if (f < 0) f += 30;
         h->sweep = f;
+        h->frame30 = 0;
     } else {
         /* 0x420d04: one step of the table 0x50a5e0 every 0.2 s of game time; nothing at all before the time */
         if (now < h->sweep_time) return !h->have_radar;
+        /* fidrender: 0x420d72 - with flag 2 (the radar camera) the picture is frame 30, not the sweep's (+0xc, which
+         * steps all the same) */
+        h->frame30 = (r->flags & 2) != 0;
         h->sweep_prev = h->sweep;
         while (h->sweep_time < now) {
             h->sweep_time += 0.2f;
             h->sweep = h->sweep == 29 ? 0 : h->sweep + 1;
         }
     }
-    /* 0x420bb1 / 0x420f3c: a contact whose bearing lies between the frame before's angle and this one's (frame x
-     * 2 pi / 29, the record's +4, taken to (-pi, pi]) and that is not the target lights up (fade row 0, in the
-     * radar's own record: it fades from there, 0x4204bd); CRADAR.WAV is not played by the port */
+    /* 0x420a73 / 0x420e0e: the angles of this frame (a, frame x 2 pi / the record's +4, past pi less 2 pi) and of the
+     * frame before (b, +8 x the same step: less 2 pi whenever a is negative, else only past pi). 0x420bb1 / 0x420f3c:
+     * a contact whose bearing atan2(x, z) lies within b .. a and that is not the target lights up (fade row 0, in the
+     * radar's own record: it fades from there, 0x4204bd) and CRADAR.WAV is played for it (0x4765d0 at the radar
+     * entity, +0x7c) */
     float a1 = (float)h->sweep * step, a0 = (float)h->sweep_prev * step;
     if (a1 > 3.14159265f) a1 -= 6.2831853f;
-    if (a0 > 3.14159265f) a0 -= 6.2831853f;
+    if (a1 < 0) a0 -= 6.2831853f;
+    else if (a0 > 3.14159265f) a0 -= 6.2831853f;
     for (int k = 0; k < h->ncon; k++) {
         contact *c = &h->con[k];
         float a = atan2f(c->x, c->z);
         if (!(a < a0) && !(a1 < a) && c->ent != r->target) {
             c->age = 0;
             r->con[k].age = 0;
+            sfx_dashboard(g, "cradar.wav");
         }
     }
+    /* 0x420c79 / 0x421003: with a contact listed (radled_1) CGROWL.WAV once, until a picture with none (radled_2)
+     * clears the latch 0x4d3aa0 */
+    if (h->ncon > 0) {
+        if (!h->growled) sfx_dashboard(g, "cgrowl.wav");
+        h->growled = 1;
+    } else h->growled = 0;
     return 1;
 }
 
@@ -613,13 +661,14 @@ static int radar_follow(hud *h, const game *g)
 static void radar_paint(hud *h)
 {
     char name[32];
-    snprintf(name, sizeof name, "zradf%03d", h->sweep);
+    snprintf(name, sizeof name, "zradf%03d", h->radar_off || h->frame30 ? 30 : h->sweep);   /* fidrender: frame 30 */
     const himg *bg = get_img(h, name);
     img_free(&h->radar);
     h->have_radar = 0;
     h->radar_drawn = 0;
     if (!bg || img_copy(&h->radar, bg)) return;
     h->have_radar = 1;
+    if (h->radar_off) return;   /* fidrender: 0x42108a - the radar off: frame 30 alone (0x47c200), nothing over it */
     /* 0x4816e0(.., "zrad.map", "range_pos", range name) - the names by range at 0x4d3a50 */
     put(h, &h->radar, "zrad.map", "range_pos", h->range == 0 ? "range_1" : "range_3");
     const float range = h->range == 0 ? 100.0f : 600.0f;   /* 0x4d3a48 */
@@ -723,6 +772,17 @@ void hud_tick(hud *h, const game *g)
     /* the specials panel each frame (0x426b60 -> 0x42d9d0): labels, diodes, counters */
     if (h->have_bks)
         for (int k = 0; k < HUD_SPSLOTS; k++) special_row(h, g, k, 0);
+    /* fidrender: 0x42092d - the radar off (flag 1 clear or 4 set: 0x4214c0 toggles 4) shows frame 30 and nothing
+     * else, before the radar camera's and the view's tests */
+    {
+        const radar_state *rs = g->radar;
+        int off = rs && rs->built && (!(rs->flags & 1) || (rs->flags & 4));
+        if (off != h->radar_off || (off && !h->have_radar)) {
+            h->radar_off = off;
+            radar_paint(h);
+        }
+        if (off) return;
+    }
     /* 0x4208f0 with the radar camera on (radarcam.c: target, flag 2, a turret's matrix, zradmask.map): 0x4210b0 only */
     if (radarcam_active(g) && h->ok_vdf) {   /* (h->ramp is made by the first hud_draw) */
         const himg *mask = get_img(h, "zradmask");
@@ -735,6 +795,8 @@ void hud_tick(hud *h, const game *g)
         }
     }
     /* the radar's picture is painted again when the sweep steps, every frame while a target is held */
+    /* cockpit: 0x420978 - nothing more unless the view's kind (0x4a8480) is 0, the cockpit */
+    if (g->view_kind != 0 || (g->cine && g->cam_mode)) return;   /* (the script's pushCam sets kind 5 at once) */
     if (radar_follow(h, g) || !h->have_radar) radar_paint(h);
 }
 
@@ -923,7 +985,8 @@ void hud_draw(hud *h, const game *g, swr_target *t, int screen)
     snprintf(name, sizeof name, "%s%02d", h->lo ? "zrpms3" : "zrpms1", h->rpm_frame + 1);
     const himg *rp = get_img(h, name);
     const himg *piece[9] = { h->have_radar ? &h->radar : NULL, h->have_bk ? &h->bk : NULL, h->have_sy ? &h->sy : NULL,
-                             h->have_cm ? &h->cm : NULL, sp, rp, h->have_gear ? &h->gear : NULL, h->have_bks ? &h->bks : NULL, NULL };
+                             h->have_cm ? &h->cm : NULL, sp, rp, h->have_gear ? &h->gear : NULL, h->have_bks ? &h->bks : NULL,
+                             h->have_mirror ? &h->mirror : NULL };   /* cockpit: 0x471040's mirror */
     for (int k = 0; k < 9; k++) {
         const int *L = layout[mode][k];
         if (L[0]) blit(h, t, piece[k], L[1], L[2], L[3], L[4], 1);
@@ -978,6 +1041,22 @@ void hud_get_state(const hud *h, hud_state *o)
             o->contact_py[n] = 119 - ((int)(fz * 52.0f) + 0x39);   /* top-down, in the 120-row picture */
         }
     }
+}
+
+void hud_mirror(hud *h, const uint8_t *pix, int w, int hgt)
+{
+    if (!h) return;
+    h->have_mirror = 0;
+    if (!pix || w <= 0 || hgt <= 0) return;
+    if (h->mirror.w != w || h->mirror.h != hgt) {
+        img_free(&h->mirror);
+        if (!(h->mirror.p = malloc((size_t)w * (size_t)hgt))) return;
+        h->mirror.w = w;
+        h->mirror.h = hgt;
+    }
+    /* 0x43d910 mode 5 reads the bitmap's rows backwards: stored bottom first, it reaches the screen upright */
+    for (int y = 0; y < hgt; y++) memcpy(h->mirror.p + (size_t)y * (size_t)w, pix + (size_t)(hgt - 1 - y) * (size_t)w, (size_t)w);
+    h->have_mirror = 1;
 }
 
 const uint8_t *hud_panel(const hud *h, const char *tex, int *w, int *hgt)

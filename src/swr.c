@@ -284,7 +284,7 @@ static void tri_paint(swr_target *t, const sv *a, const sv *b, const sv *c, floa
     float su = tex ? (float)(p->edge ? tex->w - 1 : tex->w) : 0, sw = tex ? (float)(p->edge ? tex->h - 1 : tex->h) : 0;
     /* perf: the paint's fields in locals (the pixels written never alias them), a repeating texture of a power-of-two
      * size wrapped by a mask (the same as % and + w for any int), and each row only over the pixels that can be in */
-    const int dark = p->dark != NULL, background = p->background, over = p->over, tag = p->tag, edge = p->edge;
+    const int dark = p->dark != NULL, background = p->background, over = p->over, edge = p->edge;
     const int gouraud = p->gouraud, blend = p->blend, key = p->key, colour = p->colour, painter = painter_on;
     const int writes = !background && !blend && !over;
     const uint8_t layer_val = p->ground ? 1 : p->tag ? (uint8_t)p->tag : 2;
@@ -322,8 +322,9 @@ static void tri_paint(swr_target *t, const sv *a, const sv *b, const sv *c, floa
                 index[at] = (uint8_t)d;
                 continue;
             }
-            if (background ? depth[at] != 0
-                           : !over && !(painter && (layer[at] == 1 || (tag && layer[at] == tag))) && iz <= depth[at])
+            /* fidrender: with swr_painter on there is no depth test at all - the buckets (0x48d820) paint far to near
+             * over whatever is there, as the original, which has no depth buffer */
+            if (background ? depth[at] != 0 : !over && !painter && iz <= depth[at])
                 continue;
             int idx = colour;
             if (tex) {

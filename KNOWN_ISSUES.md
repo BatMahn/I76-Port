@@ -4,37 +4,48 @@ The port is at a very early stage; this lists what is known to be missing or wro
 
 ## Not there yet
 
+- **The launcher** (the CD's SPLASH.EXE, `tools/i76splash.c`) was checked off-screen on Linux only: the macOS app
+  and the Windows zip are built by the workflow but not yet started on those systems. I'76 HELP shows README.TXT, not
+  the original's WinHelp file; INSTALL, UNINSTALL, ELECTRONIC REGISTRATION and the demos only explain themselves.
 - **Menus: the start and the forms between missions.** The original's main menu (`I76SHELL.DLL`) is rebuilt with all
   its buttons, and from it NEW TRIP and TRAINING start a mission, which returns to it when it ends; `-missionselect`
   adds the original's hidden mission list. Between T.R.I.P. missions the field salvage screen, the notice before
   mission 13 and the build and repair form (its parts and specials, DONE) lead to the next mission, played with the
   car the shell hands over (vppt01.vcf from NEW TRIP on). SAVE BOOKMARK / LOAD BOOKMARK, OPTIONS with Play Options
   and the exit question, I76PLYR.DEF, the melee set-up (map or scenario, the number of opponents) and the melee's
-  STANDINGS are there too (shell3). Not rebuilt: choosing and repairing parts on the form, the van, damage carried
-  between missions (vehscn.vsf), Controls / Modem / Credits (Graphic Detail and Audio are there), the melee set-up's car,
-  variant, chassis and name choices, the car choice before mission 17, multiplayer and the ending (`src/shell.h`,
-  ASSUMPTIONS.md). A mission named on the command line skips the menu as before.
+  STANDINGS are there too (shell3). The car's damage is carried from one T.R.I.P. mission to the next (vehscn.vsf:
+  the parts' and weapons' conditions, the mission's field salvage from its .FSI and the wrecks), with the van, repairs
+  (SELECT REPAIRS: whole again after the next won mission), installing an engine, suspension or brakes from the van, and
+  the car choice before mission 17 (carry); the intro and credits movies play at the start. The form's weapons and
+  droppers boxes (labels from the car's hardpoints), its tires, weapons, droppers and specials pickers, taking parts
+  off, the repair order in the order the parts went in, its scrolling and REPAIR TIME bar, and the turret checks on DONE
+  are there (fidshell); the melee set-up reads and writes user.mel (fidshell). Not rebuilt: the form's defense (armour
+  / chassis) box, its total weight and the car's damage picture; armour and chassis are not carried (as read, the
+  original's file would leave three sides at 0 - ASSUMPTIONS.md); Modem / Credits pages, the melee set-up's car,
+  variant, chassis and name choices, multiplayer and the ending (`src/shell.h`, ASSUMPTIONS.md). A mission named on the command line skips the menu as before.
 - **Bookmarks** are the port's own .cmp files (an original game's save%3.3d.cmp cannot be loaded; savegame.dir and
   I76PLYR.DEF are the original's format): they go in the game folder, or a per-user folder when that is read-only
-  (`src/bookmark.h`). No damage or repairs are carried between missions.
+  (`src/bookmark.h`). They carry the parts' conditions, the van and the repair order (carry).
 - **Cameras:** every view of the original is rebuilt (`src/dash.c`: the cockpit with its glances, binoculars, the
   twelve presets, the death camera, the rear-view mirror, the steering wheel), checked in `i76sim -view` frames
   only. The driver's arms come out of the side windows on the glances (`src/hands.c`) and fire their hand guns
-  with weapon_fire (`src/handgun.c`; the player's car only). Missing: the dashboard's damage states, the cockpit sounds, the mirror's cheaper mode and
-  the mirror in the 2D gauges. The cockpit now rests 13 degrees up, as the original's default glance state reads.
+  with weapon_fire (`src/handgun.c`; the player's car only). The damage diagram shows the engine, suspension, brakes
+  and tyres with their warning sounds, the outside views have their wind, the mirror its cheaper objects-only mode
+  (the Low option) and the 2D gauges their mirror (cockpit work). The cockpit now rests 13 degrees up, as the original's
+  default glance state reads.
 - **Weapons:** turrets aim only at a radar target, as in the original: the player picks it with the radar keys
   (T nearest enemy, E next, Q frontal, Y reset; prev_target has no key in the shipped INPUT.MAP and, as in the
-  original's code, does not step back - radar.h). Computer drivers' turrets never aim in single player, as in the
-  original. The specials' keys (special1 - 3: radar jammer, nitrous oxide, X-Aust brake;
+  original's code, does not step back - radar.h). Computer drivers' turrets aim at their order target and the
+  class-8 guns' at the player's car (0x420170, as in the original), and their radar missiles home. The specials' keys (special1 - 3: radar jammer, nitrous oxide, X-Aust brake;
   `src/special.c`) work, and so do the passive specials (Blower, Heated Seats, Structo Bmpr, Curb Feelers, Mud
   Flaps, Cup Holders) on every car, the specials panel on the dashboard and the add-ons' damage. Weapons take
   damage as the car's components (a broken one does not fire, clicks, is cycled away from; a turret turns slower)
-  and their diodes show it; the damage diagram's engine / suspension / brakes / tyre labels still do not. The radar camera (W with a target and a
-  turret gun; `src/radarcam.c`) is drawn; the radar's sounds are not played.
+  and their diodes show it, as do the damage diagram's engine / suspension / brakes / tyre labels. The radar camera (W with a target and a
+  turret gun; `src/radarcam.c`) is drawn; the radar beeps for each blip its sweep lights and growls when contacts appear.
 - **Effects:** explosions, hit effects and car smoke are in (`src/fx.c`); damage skins, wheels and debris thrown off
   wrecks and destroyed structures, hit chunks and muzzle flashes too (`src/debris.c`), and the flame stream's picture
-  (`src/flame.c`). A weapon thrown off a wreck (the port draws no guns on cars) is not. Explosions and muzzle flashes
-  give no light by night. At 30 ticks a second a flamethrower's stream stays two points long (a segment): it grows
+  (`src/flame.c`). The guns are drawn on the cars (turrets and fixed guns; "glitch") and thrown off wrecks; explosions
+  and muzzle flashes light the night (fidrender), flame streams do not. At 30 ticks a second a flamethrower's stream stays two points long (a segment): it grows
   only by the shots of each frame, as the original's does (docs/DECOMP.md "Frame timing").
 - **The drivers:** collision avoidance is in (rows 17 - 19), but a car that cannot climb out of a hollow can sit
   backing out for a long time, and backing out can roll it; the look ahead does not watch projectiles (0x4163d0).
@@ -46,24 +57,39 @@ The port is at a very early stage; this lists what is known to be missing or wro
 - **Renderer:** software rasteriser only (640 x 480 scaled up). The frame is painted in the original's depth-bucket
   order (roads, lots and rubble over the terrain, the headlight masks, effects and smoke where the original puts
   them), with the original's shadows (`src/shadow.c`) and each world object's faces in its own face tree
-  (`src/facetree.c`), but a depth buffer still decides between overlapping objects; the bucket links that put touching
-  objects into one tree are not there. Detail levels, the ground scatter and the Graphic Detail options are obeyed
-  ("detail"), but not the in-game options menu (Esc still leaves the mission), the mirror's Low mode or the screen
-  resolution.
+  (`src/facetree.c`), with no depth buffer and with the bucket links that put touching objects into one tree
+  (fidrender) - effects on a holder (0x48d450) are not linked. Detail levels, the ground scatter and the Graphic Detail options are obeyed
+  ("detail"), and the in-game menu sets them ("igmenu"), the mirror's Low mode too (cockpit), but not the screen resolution.
+- **In-game menu** ("igmenu", Esc in a mission): drawn with the CD's Lee font and the system's Arial Bold (Liberation
+  Sans Bold where there is no Arial) by the port's own TrueType drawing, without the fonts' hinting, so the letters
+  can differ by a pixel from Windows'. The sounds stop while it is up (the engines play on, the radio holds its
+  place) and the page after a lost mission or a cheater's win (Replay / Reconfigure / Abort Mission / Exit Game) is
+  there ("fixes"); the network game's Replay is not. The save-point page (0x4d97b0, savpnt1) is never opened by the
+  retail EXE, so it is not in the port either.
+- **Control Configuration** (OPTIONS, "igmenu"): a right click on a line and a key, mouse button or gamepad button
+  rebinds it and DONE writes INPUT.MAP (with INPUT.DEF), as the original; the left click's list of channels
+  (0x1000c020) and CALIBRATE (Windows' joystick panel) are not there. As in the original, the page keeps one binding
+  per function, so DONE with the CD's INPUT.MAP (which has joystick lines after the keyboard ones) leaves the keyboard
+  without steering and fire - press RESTORE first (KEYBOARD.MAP) for a keyboard set. A gamepad connected before the
+  shell opens reaches the page; one plugged in while the shell is up, only after a mission.
 - **Controls**: INPUT.MAP's functions that the port has no feature for yet (lights, poetry) do
   nothing, and most GAMEKEY.MAP keys only print their name. The
   shipped INPUT.MAP drives on the **keypad** (the original's "UpArrow" is keypad 8); the port swaps keypad and arrow
   keys by default (`-keypad` restores the original). Joysticks and gamepads have been tried only with SDL's virtual gamepad, not real hardware.
-- **Sound:** tyres, horns, the starter and the music (from a rip of the CD's tracks, WAV only - FOLDER_SETUP.md) are
+- **Sound:** tyres, horns, the starter and the music (from a rip of the CD's tracks: WAV, FLAC, MP3 or Ogg Vorbis - FOLDER_SETUP.md) are
   in; the wheels' damage states now play "tblow.wav"; "tflat.wav" is not wired. The music's
-  level next to the effects is a guess (ASSUMPTIONS.md); nobody has listened to any of it on real speakers yet.
-- **Headless test runs:** the `scripts/*.sh` runs were each tuned against the game as it stood, and 0.14.0's game
-  changes (route links, helicopters, the computer cars firing every weapon family, weapons and add-ons as components,
-  the hpLesser fix) change how the fights go. With 0.14.0 as merged: T04, T08, T09, T10, T11, T15, T16, T17, A01 and
-  S02 win; T02, T03, T05, T06, T07, T13, T14, S01, S03, S04 and S07 lose or run out of time (each won on its own
-  branch); T12, S05 and S06 have never been won. The runs are being re-tuned for the merged game. The game is
-  played the same way whatever the runs do: they are test drivers, not part of it.
-- **Scenarios:** see "Headless test runs" above; S05 and S06 are not won yet.
+  level next to the effects is a guess (ASSUMPTIONS.md); nobody has listened to any of it on real speakers yet. The
+  sample-rate conversion is measured, not listened to (audioqa: music 86 - 90 dB THD+N from 32 - 96 kHz rips, the
+  effects' interpolation images below -66 dB). The game plays at the sound device's own rate; the latency grows by
+  itself on a machine that cannot keep up (up to 0.4 s) - checked with SDL's disk and dummy drivers and a simulated
+  device loss, not with real headphones being unplugged. How DirectSound3D panned a sound (its stereo law) is not in
+  the EXE: the port's is its own.
+- **Headless test runs:** with 0.18.0's harder enemies (the original's clear line and radar targets), 22 of 24 runs
+  win at 30 fps (`scripts/*.sh`). T02 - T06, T08, T09, T12, T15, T16, A01 and S02 win with the mission's own car;
+  T07, T10, T11, T13, T14, T17, S01, S03, S04 and S05 only with turret weapons given to the player's car by the
+  harness (as T.R.I.P. salvage would; each marked LAST RESORT). S06 (the chasing police's Hades turrets) and S07 (the
+  escorts' turrets) are not won. The runs are test drivers, fragile, and tuned to this build.
+- **Scenarios:** see "Headless test runs" above; none is won since aiclear2 (not re-tuned yet).
 - **The computer's drivers' routes** cross bridges and take the short way round closed roads now, but the route
   search still gives up after 1,000 cells (0x58dcf0) and the port then ends the route where it stopped: in
   T05 a driver sent west from far along road 7 can be led to the canyon's edge short of the bridge and fall in
@@ -79,13 +105,21 @@ The port is at a very early stage; this lists what is known to be missing or wro
   per-frame logic at that frame rate (DECOMP.md "The vehicle steps, the drivers' frame and the traction ring"): the
   original ran it at whatever rate the machine drew, and at 20 frames a second the fourth reading comes at about 1.4
   units a second (routes2).
-  Far cars (beyond 873.5 of the camera) skip the grip search in the original (0x42b810); the port does not have that
-  test or the coarse step that goes with it (ASSUMPTIONS).
+  Far cars (beyond 873.5 of the camera at zoom 1) skip the grip search (0x42b810) and take the coarse step, as in the
+  original (far.c), so they do not lock; the camera is the one the front end draws (ASSUMPTIONS).
 
 ## Untested
 
 - The windowed game (`i76`) has been built for every platform but run only with SDL's off-screen and dummy drivers on
-  Linux. Window, keyboard, sound output and cutscene playback on a real desktop have not been checked.
+  Linux. Window, keyboard, sound output and cutscene playback on a real desktop have not been checked. The window
+  pass's full screen, 4:3 bars, whole-multiple scaling, kept size and place, the pause while the window is away and
+  the cutscenes in and after a mission were checked that way only (tools/wintest.c and I76_TEST_WINDOW, CHANGELOG
+  "window"); Retina scaling, Cmd+F (macOS-only code, not compiled here), a real focus change and a second monitor
+  have not been seen. The missions' own cutscenes (int*, out*, ang05f01, ang06f01) are not on the disc image
+  tried (its CUTSCENE holds INTROF01 and CREDF01 only): the mid-mission and end movies were played with a stand-in.
+  The cutscene looks (`videos=` / `video_fit=`, CHANGELOG "vidfx") were checked on INTROF01's frames through SDL's
+  off-screen renderer (an OpenGL target read back) only - not on a real display, a GPU renderer's upload time or a
+  Retina screen.
 - The release packages (`.deb`, `.rpm`, the Windows zip, the macOS app) are built by GitHub Actions and have not
   been installed on real machines yet.
 - **Robustness (the "sweep" pass, CHANGELOG):** every mission has been played 600 s under AddressSanitizer / UBSan

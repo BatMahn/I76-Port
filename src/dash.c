@@ -18,6 +18,8 @@
 #include "hands.h"
 #include "input.h"
 #include "proj.h"
+#include "scene.h"
+#include "sfx.h"
 #include "tex.h"
 
 typedef struct { float r[3], u[3], f[3], p[3]; } mat;
@@ -99,6 +101,7 @@ struct dash {
     tex_image mirror_tex;                        /* what the part shows: the view behind with the art over it */
     swr_target *mirror_t;
     int   mirror_drawn;
+    int   mirror_mode;                           /* cockpit: the option byte 0x5e14dd (0 off, 1 objects only, 2 all) */
     const hud *hd;
 };
 
@@ -400,6 +403,7 @@ dash *dash_new(game *g, int dash3d)
     d->lo = -1;
     /* 0x471060: the mirror is on when the option asks for one (taken as on), and its part hidden when it is off */
     d->mirror_on = d->mirror_part >= 0;
+    d->mirror_mode = 2;                     /* cockpit: no option given - the full view (ASSUMPTIONS.md) */
     dash_set_view(d, g, DASH_START);
     g->hands = &d->hands;                   /* handgun.c: the arms the hand guns go with (0x433810's records) */
     return d;
@@ -1134,6 +1138,19 @@ static void glances(dash *d, const game *g)
     d->gl_left = d->gl_right = d->gl_up = d->gl_down = 0;
 }
 
+/* cockpit: 0x481c10's sound - in a view of a kind other than 0 (the cockpit) and 2 (the binoculars) ADWIND.WAV is asked
+ * for as a shared loop (0x4685d0, kept going while asked for every frame) at the followed object ([0x4a8660] +0);
+ * in kinds 0 and 2 the one playing there is let go (0x467770 -> 0x467480). The script's camera (kind 5) is one of
+ * the others. A shot followed (PRESET_VIEW_5) is not an entity of the port's: the wind goes with the player's car */
+static void cockpit_sounds(dash *d, int kind)
+{
+    game *g = d->g;
+    int ent = d->c.follow >= 0 && d->c.upd != U_SHOT ? d->c.follow : d->player;
+    if (!g || ent < 0) return;
+    if (kind != 0 && kind != 2) sfx_play_shared(g, "adwind.wav", ent);
+    else sfx_stop(g, "adwind.wav", ent);
+}
+
 void dash_tick(dash *d, const game *g, float dt)
 {
     if (!d || !d->ok) return;
@@ -1167,7 +1184,9 @@ void dash_tick(dash *d, const game *g, float dt)
         /* the script's camera (0x452d50) runs instead; 0x481c10 sees its kind 5, so the cockpit's glances start over
          * (0x482310) when it hands the camera back */
         d->prev_kind = 5;
+        if (d->g) d->g->view_kind = 5;             /* cockpit: hud.c's radar (0x4208f0) reads the kind */
         hands_reset(&d->hands);                    /* 0x481c10 in kind 5 */
+        cockpit_sounds(d, 5);
         hands_tick(&d->hands, (float)g->time);
         return;
     }
@@ -1179,9 +1198,11 @@ void dash_tick(dash *d, const game *g, float dt)
         dash_set_view(d, g, DASH_DEATH);
         d->ax_tyaw = 8;
     }
+    cockpit_sounds(d, d->c.kind);                  /* cockpit: 0x481c10's ADWIND.WAV */
     glances(d, g);
     hands_tick(&d->hands, (float)g->time);         /* the texture animator's 0x433d10 */
     run_update(d, g, dt, 0);
+    if (d->g) d->g->view_kind = d->c.kind;         /* cockpit: hud.c's radar (0x4208f0) reads the kind */
 }
 
 int dash_camera(dash *d, const game *g, swr_camera *cam)
@@ -1250,18 +1271,30 @@ static tex_image *live_tex(void *ctx, const char *name)
 static void mirror_draw(dash *d, game *g)
 {
     d->mirror_drawn = 0;
-    if (d->mirror_part < 0 || !d->mirror_on || !d->mirror_t) return;
+    if (d->mirror_part < 0 || !d->mirror_on || !d->mirror_t || !d->mirror_mode) return;   /* 0x4713b8: option 0x5e14dd */
     const game_entity *e = &g->ent[d->player];
     mat car = m_from(e->right, e->up, e->fwd, e->pos), m = m_mul(&d->eye, &car);
     swr_camera mc = { .focal = 1.0f / tanf(0.523599f * 0.5f), .znear = 0.05f };
     memcpy(mc.pos, m.p, sizeof mc.pos);
     for (int i = 0; i < 3; i++) { mc.right[i] = -m.r[i]; mc.up[i] = m.u[i]; mc.fwd[i] = -m.f[i]; }
     swr_target *t = d->mirror_t;
-    static const uint8_t sky_top[3] = { 96, 140, 200 }, sky_low[3] = { 214, 200, 170 };
-    uint8_t haze[3];
-    if (!scene_sky_colour(g->scn, haze)) swr_clear(t, haze, haze);
-    else swr_clear(t, sky_top, sky_low);
-    scene_draw(g->scn, t, &mc, 100.0f);
+    if (d->mirror_mode == 1) {
+        /* cockpit: 0x471438 clears the picture to index 0xea (0x439390); option 1 (0x471446) then puts only the
+         * objects (0x424550), the effects (0x46c5e0), the smoke (0x46e950) and the flames (0x46d3d0) into the depth
+         * buckets, ranged -10 .. 500 (0x5f31a4 / 0x5f319c), and paints them (0x48d820): no terrain, roads or sky */
+        static const uint8_t black[3] = { 0, 0, 0 };
+        swr_clear(t, black, black);
+        memset(t->index, 0xea, (size_t)t->w * (size_t)t->h);
+        scene_draw_side(g->scn, t, &mc, 100.0f, 1);   /* fidrender: 0x424550 - no masks */
+    } else {
+    /* fidrender: option 2 clears to 0xea as well (0x439390 comes before both), then the terrain (0x48e8d0), the roads
+     * (0x491180), the flames, the objects through 0x424550 (no shadows or masks), the effects, the smoke and the sky
+     * (0x407b40(0xef, ...) as the main view's) - no ground scatter (0x42edc0 is not called) */
+    static const uint8_t black[3] = { 0, 0, 0 };
+    swr_clear(t, black, black);
+    memset(t->index, 0xea, (size_t)t->w * (size_t)t->h);
+    scene_draw_side(g->scn, t, &mc, 100.0f, 0);
+    }
     const tex_image *art = d->mirror_art;
     int w = t->w, h = t->h;
     for (int y = 0; y < h; y++)
@@ -1278,9 +1311,13 @@ void dash_draw(dash *d, game *g, swr_target *t, const swr_camera *cam, const hud
     if (!d) return;
     d->drawn = 0;
     d->mirror_drawn = 0;
+    if (h) hud_mirror((hud *)h, NULL, 0, 0);   /* cockpit: the 2D gauges' mirror (0x471040) only once drawn below */
     /* 0x407550: the mirror and the dashboard only in a cockpit view (0x4a847c) */
     if (!d->ok || !t || (g->cine && g->cam_mode) || !d->c.cockpit) return;
     mirror_draw(d, g);
+    /* cockpit: 0x471040 hands 0x4279c0 the mirror's picture (0x5e2a80) while 0x4dd928 is set - the 2D gauges' ninth
+     * piece. The hud is the front end's own (non-const) one; dash_draw takes it const for hud_panel */
+    if (h && d->mirror_drawn) hud_mirror((hud *)h, d->mirror_tex.pix, d->mirror_tex.w, d->mirror_tex.h);
     if (!d->dash3d) return;
     const game_entity *e = &g->ent[d->player];
     /* 0x438db0's screen mode by width: 640, 800 and 1024 use the full-size art, anything else the 320 art (0x426410) */
@@ -1300,9 +1337,11 @@ void dash_draw(dash *d, game *g, swr_target *t, const swr_camera *cam, const hud
         d->nhidden += p->hidden;
     }
     d->hd = h;
-    /* 0x435be0 sorts the parts' faces on their own and draws them after the world's (0x48d820): over everything */
+    /* 0x435be0 sorts the parts' faces on their own and draws them after the world's (0x48d820): over everything
+     * (fidrender: all of them in one face tree, painted back to front with no depth test - scene_tree_begin) */
     if (t->depth) memset(t->depth, 0, (size_t)t->w * (size_t)t->h * sizeof *t->depth);
     swr_batch_begin(t);   /* perf: the dashboard's drawing kept and done at the end, in parts (swr.h) */
+    scene_tree_begin(g->scn);
     mat car = m_from(e->right, e->up, e->fwd, e->pos);
     for (int i = 0; i < d->npart; i++) {
         const dash_part *p = &d->part[i];
@@ -1317,6 +1356,7 @@ void dash_draw(dash *d, game *g, swr_target *t, const swr_camera *cam, const hud
         w = m_mul(&w, &car);
         if (scene_draw_model(g->scn, t, cam, d->scene_id, "needle", w.r, w.u, w.f, w.p, NULL, NULL) >= 0) d->drawn++;
     }
+    scene_tree_end(g->scn, t, cam);
     swr_batch_end();
 }
 
@@ -1367,4 +1407,5 @@ void dash_get_state(const dash *d, dash_state *o)
 void dash_mirror_option(dash *d, int option)
 {
     if (d) d->mirror_on = d->mirror_part >= 0 && option != 0;
+    if (d) d->mirror_mode = option;   /* cockpit: 0x471390 reads the byte each frame - 1 objects only, else all */
 }

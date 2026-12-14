@@ -36,7 +36,21 @@ void bucket_range(bucket_list *b, float base, float last);
 int bucket_add_poly(bucket_list *b, int type, float key, const float *x, const float *z, int n, int user);
 /* the same for a record that is a sphere (n = 0: an object; record +0x20 x, +0x28 depth, +0x2c radius) */
 int bucket_add_sphere(bucket_list *b, int type, float key, float x, float z, float r, int user);
+/* fidrender: an object's sphere record (types 5 and 6) with its entity (any number >= 0): 0 filed, -1 dropped, 1 not
+ * filed - the entity is a linked mover whose group is live (0x48d400), painted in the group's record instead */
+int bucket_add_object(bucket_list *b, int type, float key, float x, float z, float r, int user, int ent);
+/* fidrender: the links (0x48d530, 0x48d400; DECOMP.md "The bucket links"). bucket_link(fixed, mover) for a mover whose
+ * reach overlaps a fixed object's in the broad phase (0x469db0): the mover joins the fixed entity's group (20 groups
+ * of at most 8, 20 movers in the table; a mover linked already is left as it is). bucket_link_off: 0x424b90's
+ * group of an entity it does not see loses its entity (the group's members are then filed on their own).
+ * bucket_link_members: the movers in the group of a fixed entity, in order (0x4356f0 puts their faces into the fixed
+ * entity's tree). bucket_links_clear: 0x48d820's clear */
+void bucket_link(bucket_list *b, int fixed, int mover);
+void bucket_link_off(bucket_list *b, int fixed);
+int bucket_link_members(const bucket_list *b, int fixed, int *out, int most);
+void bucket_links_clear(bucket_list *b);
 /* 0x48d820: fn(ctx, user, type) for every record, far to near, then the list emptied (bucket_range must be given
- * again for the next frame) */
+ * again for the next frame); a type-6 record of a group's fixed entity is painted in the nearest of its own and its
+ * members' buckets (0x48d8f6) */
 void bucket_paint(bucket_list *b, void (*fn)(void *ctx, int user, int type), void *ctx);
 #endif

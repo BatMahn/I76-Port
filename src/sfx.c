@@ -19,7 +19,7 @@
 #define SOUND_SPEED 343.0f  /* DirectSound3D's speed of sound with distance factor 1 (not in the EXE) */
 
 /* obj +0x78 */
-enum { ST_ACTIVE = 1, ST_PARKED = 2, ST_PLAYING = 4, ST_FIXED = 0x10,
+enum { ST_ACTIVE = 1, ST_PARKED = 2, ST_PLAYING = 4, ST_HELD = 8 /* fixes: +0x78 & 8 */, ST_FIXED = 0x10,
        PARK_VOICE = 0x20, PARK_RANGE = 0x40, PARK_MUTED = 0x80, PARK_INSTANCE = 0x100 };
 /* obj +0x14, the descriptor's flags */
 enum { F_SFX = 2, F_OTHER = 4, F_FREQ = 0x20, F_VOLUME = 0x40, F_PLACED = 0x100, F_LOUD = 0x200 };
@@ -365,6 +365,14 @@ int sfx_play_at(game *g, const char *name, const float at[3])
     return play(g, name, -1, NULL, F_LOUD, 0, at) != NULL;
 }
 
+int sfx_dashboard(const game *g, const char *name)
+{
+    /* 0x4765d0: nothing without the part or when its root is not the player's (+0x10 & 0x10); 0x467260(name, part,
+     * 0, 0) - no parameters, so +20 priority by the root's flag, as sfx_play gives the player's car */
+    if (!g || !g->sfx || g->player < 0) return 0;
+    return play((game *)g, name, g->player, NULL, 0, 0, NULL) != NULL;
+}
+
 void sfx_stop(game *g, const char *name, int ent)
 {
     if (!g->sfx) return;
@@ -397,7 +405,8 @@ static void apply(game *g, sobj *o)
     int idx = (int)((double)o->volume * 0.1 * level);
     if (idx < 0) idx = 0;
     if (idx > 100) idx = 100;
-    float amp = idx ? powf(10.0f, s->vtable[idx] / 2000.0f) : 0.0f;
+    /* audioqa: 0x466ea0 hands SetVolume ftol(0x5e2cc0[idx]) (0x496690: truncated), whole hundredths of a dB */
+    float amp = idx ? powf(10.0f, (float)(long)s->vtable[idx] / 2000.0f) : 0.0f;
     float gl = amp, gr = amp, freq = o->freq;
     o->amp = amp;
     o->gain = 1;
@@ -587,3 +596,27 @@ void sfx_set_levels(struct game *g, const uint8_t audio[6])
     if (m) music_set_level(m, audio[0]);   /* 0x478a90 (level 1 is silence there) */
 }
 int sfx_music_level(const struct game *g) { return g && g->sfx ? g->sfx->music_level : -1; }
+
+void sfx_menu(game *g, int on)
+{
+    sfx_sys *s = g->sfx;
+    if (!s) return;
+    snd_hold(g->sound, on);
+    for (int i = 0; i < OBJECTS; i++) {
+        sobj *o = &s->o[i];
+        if (!o->used || !(o->state & ST_ACTIVE)) continue;
+        if (on) {
+            /* fixes: 0x4679a0 - every sound of the active list but those of descriptor flag 8 (the engines: they play
+             * on under the menu, state 0x10) is stopped (0x4676d0); flag 1 is held (+0x78 |= 8); the rest go to the
+             * parked list without a reason (0x477f90 / 0x467c10: a loop stays there, anything else is let go) */
+            if (o->engine) continue;
+            if (o->flags & 1) { snd_voice_pause(g->sound, o->voice); o->state |= ST_HELD; continue; }
+            if (s->trace) printf("  [%6.2f] sfx menu  %-12s at %-10s stopped\n", g->time, o->name, ent_name(g, o->ent));
+            park(g, o, 0);
+        } else if (o->state & ST_HELD) {
+            /* fixes: 0x467a20 - the active ones not playing (+0x78 & 4 clear) played again (0x467610), 8 cleared */
+            snd_voice_play(g->sound, o->voice, o->p[P_TYPE] != 0);
+            o->state &= ~(unsigned)ST_HELD;
+        }
+    }
+}

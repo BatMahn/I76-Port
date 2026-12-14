@@ -99,6 +99,21 @@ void flame_pic_end(flame_pic *p, int head, int tail, int mode)
     p->ok = 1;
 }
 
+static flame_sink_fn sink;
+static void *sink_ctx;
+
+void flame_set_sink(flame_sink_fn fn, void *ctx)
+{
+    sink = fn;
+    sink_ctx = ctx;
+}
+
+static void poly(swr_target *t, const swr_camera *c, const swr_vertex *v, int n, const swr_paint *p)
+{
+    if (sink) sink(sink_ctx, t, c, v, n, p);
+    else swr_poly_paint(t, c, v, n, p);
+}
+
 static void corner(swr_vertex *v, const float *pos, const float uv[2])
 {
     memcpy(v->p, pos, sizeof v->p);
@@ -136,14 +151,14 @@ void flame_pic_draw(const flame_pic *p, const flame_art *a, swr_target *t, const
                 corner(&v[2], s1 + j * 3, uv_a0);
                 corner(&v[3], s0 + j * 3, uv_ac);
                 paint.tex = a->tex[m][frame];
-                swr_poly_paint(t, c, v, 4, &paint);
+                poly(t, c, v, 4, &paint);
             }
             swr_vertex v[3];
             corner(&v[0], s1, uv_a0);
             corner(&v[1], s1 + 3, uv_ac);
             corner(&v[2], s1 + 6, uv_b8);
             paint.tex = a->tex[m][12 + p->draw_anim[3]];
-            swr_poly_paint(t, c, v, 3, &paint);
+            poly(t, c, v, 3, &paint);
         }
         slot = next;
     } while (slot != p->tail && ++guard < FLAME_SLOTS);

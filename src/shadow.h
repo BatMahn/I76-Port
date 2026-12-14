@@ -31,6 +31,10 @@ enum { SHADOW_VEHICLE = 3, SHADOW_STRUCTURE = 11 };
 
 /* 0x43b690's first table (0x5c0350): the darker colour of each palette entry. pal: 256 x RGB */
 void shadow_table(uint8_t dark[256], const uint8_t *pal);
+/* fidrender: the same function's other table, 0x5af150 - sixteen rows (row k, column c: the palette entry nearest c's
+ * colour with its HSV value raised k steps of min(0.35, 0.95 - value) / 16; columns 0xe0 .. 0xef: in every row the
+ * entry nearest the column's own colour), the sixteen rows before the TBL (0x5b0150) */
+void shadow_bright(uint8_t rows[16 * 256], const uint8_t *pal);
 
 /* 0x43b050: the direction towards the light that casts the object's shadows. By day (day == 1) the sun's (0x5e0460);
  * by night the strongest of the frame's visible lights at the object's middle mid (world) when it beats 1.5 x the

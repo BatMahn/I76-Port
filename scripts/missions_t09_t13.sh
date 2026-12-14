@@ -3,7 +3,7 @@
 # changed for them: the points are the missions' own roads (I76_ROADS=1 i76tool <dir> msn <m>), driven on the keys
 # (-via, -stage) or by the original's drivers (-chase / -attack).
 #   sh scripts/missions_t09_t13.sh <gamedir> [t09|t10|t11|t12|t13]      (from the source folder, after "make")
-# T09, T10, T11 and T13 are won. T12 is not won yet: what stops it is written beside it (and in CHANGELOG).
+# T09, T10, T11 and T13 are won; T12 too (tune3).
 set -eu
 DIR=$1
 ONLY=${2:-all}
@@ -22,8 +22,20 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t10 ]; then
   # on alone, and cop2 ended up shut in among the walls north of it where the gunner from 420 s could not reach it
   # (objective 3 never came); instead the keys' gunner takes the policemen on from the end of the drive, at 20,
   # leading its marks (-aimlead 175)
-  echo "t10:"; $SIM "$DIR" t10 1500 -release 12 3000 -via "$V" -aimat "cop1,cop2,cop3,cop4,cop5,cop6,cop7" 20 -aimfire 12 \
-    -aimlead 175 | show
+  # rt1: LAST RESORT, NOT THE MISSION'S OWN LOADOUT - with the drivers' clear line (0x413570) and the computer's radar
+  # targets (0x420170) cop1 / cop3's 20mm turrets (45 a shot) meet the car on road 2 and cop4 / cop5's 7.62 turrets
+  # (24 a shot, 20 a second) at the roadblock shoot it as it turns up the dirt road: dead at 60 s. The stock Piranha's
+  # fixed guns barely hit the turning police (3 hits in about 200 rounds at 300 - 480; staged gunners at 80 - 520,
+  # with -keepout off the roadblock's reach, all lost by 100 - 172 s). So, as aiclear did, the 25mm cannon slot takes a
+  # heavy turret cannon (-gdf 3 tcheavy.gdf, a T.R.I.P. car's salvage; tcmedium lost at 148 s) on the gunner's mark
+  # (-turretat 8): the gunner takes cop1 / cop3 at 80 where they come out on road 2, then cop4, cop5 and cop2 at the
+  # roadblock from 100 (250 wins too), then the keys drive road 5 from road 2's (4100, 47716) at 25 - 30 (aiclear's
+  # speeds) with the gunner at 20 for whoever is left. Objective 1 at 100.6 s, 2 at 236.0 s, 3 at 501.0 s, won at 505 s
+  V=$(echo "$V" | sed 's/.*4100:47716:20 /4100:47716:20 /; s/3990:47716:12 3950:47740:10 3936:47790:15/3990:47716:25 3950:47740:20 3936:47790:25/; s/:20 /:30 /g; s/:15/:25/g')
+  echo "t10:"; $SIM "$DIR" t10 1500 -release 12 3000 -aimlead 175 -gdf 3 tcheavy.gdf -turretat 8 \
+    -stage "at 12; keys; aimat cop1,cop3 80; aimfire 12; aimrange 500; aimcone 0.1" \
+    -stage "dead cop1,cop3; aimat cop4,cop5,cop2 100; aimfire 12; aimrange 480; aimcone 0.1" \
+    -stage "dead cop2,cop4,cop5; via $V; aimat cop1,cop2,cop3,cop4,cop5,cop6,cop7 20; aimfire 12; aimrange 200; aimcone 0.05" | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t11 ]; then
@@ -62,7 +74,32 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t11 ]; then
   R="$R 3081:48297:20 3127:48321:20 3168:48350:20 3190:48396:20 3186:48446:20 3167:48494:20 3138:48536:20 3113:48580:20"
   R="$R 3105:48635:20 3105:48685:20 3105:48735:20 3105:48785:20 3105:48835:20 3105:48885:20 3080:48935:15 3000:48935:20"
   R="$R 2900:48935:20 2800:48935:20 2700:48935:20 2600:48935:15 2520:48940:10"
-  echo "t11:"; $SIM "$DIR" t11 1200 -stage "at 6; keys; via $R" | show
+  # far: with the far cars' coarse step (far.c) the attackers no longer sit locked far off: they follow the car to
+  # Taurus and one stays within 500 of him ("Fleeing again huh?", 730 s). Now at the via's end the chase entries take
+  # over (auto): the original's attack driver at any attacker within 500 of the car, else following Taurus
+  A=""
+  for k in 1 2 3 4 5 6 7 8 9 10 11 12 13; do A="$A -attack enemy$k@601~500"; done
+  # rt1: LAST RESORT, NOT THE MISSION'S OWN LOADOUT - with the computer's radar targets (0x420170) the helicopters'
+  # turreted Aim-Nein / DrRadar missiles (220 / 410, past the armour) wake as the car nears the first bridge (68 s)
+  # and killed it at 121 s; the class-8 guns along the riverbed and round the ramp now turn to it too. The stock car
+  # cannot reach the helicopters with its fixed guns (stock with the plan below: dead at 202 s). Now: the car waits on
+  # the first bridge at (3653, 48935) from 60 s, where the helicopters hover over it and do not fire, while a heavy
+  # turret cannon in the 25mm cannon slot (-gdf 3 tcheavy.gdf, a T.R.I.P. car's salvage) shoots them down
+  # (-turretnames: chopper1 - 4 and the missile car enemy12 only, to keep its 250 rounds); from 150 s on the route as
+  # before from (3680, 48935), at 30 rather than 20 from the riverbed's (3412, 48033) on (fewer of the guns' rounds),
+  # and after the ramp south to road 0's valley at z 46860 and north at x 3860 to (3874, 47547) instead of west past
+  # the guns at (4488, 47092) / (4198, 47142) on z 47115 (the car died there at 550 - 573 s). Narrow: at 25, 28, 32 or
+  # 35 instead of 30 it dies (543 - 696 s). Objective 1 at 546.4 s, objective 2 at 725.1 s, won at 733 s
+  R2="3680:48935:10 ${R#*3680:48935:10 }"
+  R3="${R2#*3412:48033:15 }"
+  R2="${R2%%3412:48033:15*}"
+  P="3412:48033:15 ${R3%%4655:47120:20*}"
+  P="$P 4690:47060:15 4690:46950:20 4650:46875:20 4450:46860:20 4250:46860:20 4050:46860:20 3880:46880:20 3860:47000:20"
+  P="$P 3860:47150:20 3860:47300:20 3870:47450:20 3874:47547:20 3822:47551:20 ${R3#*3822:47551:20 }"
+  P=$(echo "$P" | sed 's/:20 /:30 /g; s/:20$/:30/')
+  echo "t11:"; $SIM "$DIR" t11 1200 -chase taurus@600 $A -stage "at 6; keys; via $R" -stage "at 60; aim 3653 48935 5" \
+    -stage "at 150; via $R2 $P" -stage "near 2520 48940 60; auto" -gdf 3 tcheavy.gdf -turretat 8 \
+    -turretnames "chopper1,chopper2,chopper3,chopper4,enemy12" | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t09 ]; then
@@ -76,12 +113,40 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t09 ]; then
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t12 ]; then
-  # NOT WON. Objective 2 is "Take out the helicopter" (the copter flies off on setHeliHeight and the mission fails 30 s
-  # later): it needs the helicopters' flight, which is being rebuilt separately. Before that, "speedy" (the car to be
-  # tailed into the Komplex) turns over at 17.8 s at 30 frames a second: from a standstill its tyres take only 0.078
-  # of the throttle, so the four-frame "no traction" test (0x4189c0) sends it backing out again and again; at 15, 20,
-  # 24 or 25 frames a second it gets away and drives its paths (CHANGELOG).
-  echo "t12 (not won):"; $SIM "$DIR" t12 120 -watch speedy -drive "0:0:0" | grep -E "destroyed|mission" || true
+  # tune3 (0.14.0). The intro skipped with a key at 0.5 s (-anykey): the script's isKeypress branch (machine 11,
+  # 0x40f0d0 teleport(speedy, path, 35, 345)) puts "speedy" on its way already moving at 35, so the row 18 lock that
+  # turns it over from a standstill at 17.8 s (routes3) never comes. The intro's hide(user) leaves the player's engine
+  # off and the selector at 0 (0x40a600): the start_engine key and three shift_up (to drive) at 29 - 30 s. Speedy is
+  # not tailed closely (within 50 of it, or at "nostro" before it, fails the mission): the keys follow at 25 from 30 s
+  # along roads 18, 17, 16 and up road 15 to wait 470 off "nostro" while the gate lets speedy in (113 s); at 140 s up
+  # road 7 to "nostro" (within 30: the gate opens again, and the copter's machine 30 ends - it never takes off), in
+  # along roads 7 and 6 to V and N Pneumatics (objective 1, 244.8 s). The gunner takes the helicopter on its pad
+  # (dead 247.8 s; objective 2 at 260 s), shoots out the central garage door of bcaik8 (part ca1_d08c, 400 hit
+  # points) behind which the garage's deck (ca1_zrd8, class 13) is a ramp to 32.5 facing the compound's north wall
+  # (2.4 high), kills Disco with the gas launcher within 15 (objective 3, 323.3 s), then runs from road 6 up the
+  # ramp at 35 over the wall: airborne within 15 of "gotair" with Disco dead is objective 4 (machine 0)
+  # rt2: since aiclear2 the compound's turrets (gun1 sp1turr fire, 120 a hit; gun2 c3turr 150; gun3 flm4turr) killed
+  # the car at 314 s with Disco alive. The script (machines 25 - 27) holds them (setArtillery 0) until 15 s after the
+  # copter dies (v43), or one is shot. Disco (machine 3) sits far off until the copter dies, is then teleported by
+  # the gate (3790, 46895) and attacks 13 s later. So the door is shot out first, while the turrets still sleep
+  # (obj 1, 244.8 s), the copter 15 s later (265.5 s); then down road 6 at 25 to meet Disco at the gate, out of the
+  # turrets' reach, leading by 150 and holding fire while a structure is in the line (it shot the compound's walls
+  # and buildings: aimclear) - dead 297.9 s - and straight back up road 6 at 35 over the ramp
+  V="5917:45976:25 5868:45988:25 5820:46006:25 5776:46032:25 5746:46073:25 5727:46121:25 5716:46171:25 5709:46223:25"
+  V="$V 5705:46273:25 5701:46324:25 5697:46375:25 5690:46426:25 5680:46476:25 5660:46523:25 5624:46558:25 5575:46570:25"
+  V="$V 5527:46554:25 5495:46515:25 5475:46468:25 5460:46419:25 5446:46369:25 5432:46320:25 5415:46272:25 5391:46226:25"
+  V="$V 5355:46190:25 5306:46175:25 5252:46175:25 5200:46175:25 5142:46175:25 5082:46175:25 5029:46175:25 4976:46175:25"
+  V="$V 4918:46175:25 4865:46175:25 4809:46175:25 4747:46175:25 4682:46175:25 4624:46175:25 4572:46175:25 4514:46175:25"
+  V="$V 4457:46175:25 4395:46175:25 4330:46175:25 4265:46175:25 4205:46175:25 4149:46175:25 4100:46180:20 4090:46213:20"
+  V="$V 4090:46271:20 4090:46330:20 4090:46399:15 4090:46450:5"
+  echo "t12:"; $SIM "$DIR" t12 700 -anykey 0.5 -keys "29-29.1:start_engine 29.3-29.4:shift_up 29.6-29.7:shift_up 29.9-30:shift_up" \
+    -release 30 3000 -via "$V" -viapass 40 -viadamp 0.2 -aimclose 2 15 \
+    -stage "at 140; via 4090:46500:15 4090:46700:15 4090:46830:12 4069:46835:12 4020:46836:12 3972:46850:12 3934:46883:12 3885:46894:10 3840:46895:6" \
+    -stage "near 3830 46895 30@5; via 3775:46895:8 3725:46895:8 3720:46910:8 3720:46960:8 3720:47010:8 3720:47060:8 3712:47085:6 3705:47110:5" \
+    -stage "obj 1; via 3738:47120:10 3712:47130:8; aim 3707 47185 35; aimfire 12" \
+    -stage "obj 1@15; aimat copter 25; aimfire 12" \
+    -stage "dead copter; via 3720:47060:25 3720:47010:25 3720:46960:25; aimat DISCO 25; aimfire 12; aimclear; aimlead 150" \
+    -stage "obj 3; via 3735:46950:20 3720:46975:20 3720:47000:30 3720:47040:35 3712:47066:35 3707:47100:35 3707:47150:35 3707:47190:35 3707:47215:35 3707:47260:35" | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t13 ]; then
@@ -90,11 +155,22 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t13 ]; then
   # under 50 - 0x40af00's third argument, t0913 - then for the player). The gunner leads its marks (-aimlead 175) and
   # fires only while a shot would meet the mark's box (-aimtest) and with no structure in the line (-aimclear):
   # ENEMY10 and ENEMY1 at the start, ENEMY2 and ENEMY3 (they start when the player is within 50 of "dirt"), ENEMY4 - 6
-  # at the truck stop, then it waits 250 from ENEMY7's hiding place, facing it, for it to start
+  # at the truck stop, then it waits 250 from ENEMY7's hiding place, facing it, for it to start. tune2: on 0.14.0 the
+  # raiders' mortars and rockets (150 a hit) wore the car's armour to nothing at 30 from its marks and it died at
+  # 738 s with ENEMY5 alive; the gunner now holds 20 from ENEMY10 / ENEMY1, ENEMY2 / ENEMY3 and ENEMY4 - 6
   R="via 5235:46948:12 5250:46860:10 5270:46780:10 5279:46700:8 5279:46620:8 5279:46540:8 5260:46470:10 5240:46400:10"
   R="$R 5209:46300:12 5205:46220:15 5214:46088:15 5244:45936:15 5282:45784:15 5320:45636:15 5357:45483:15 5368:45433:12"
   R="$R 5383:45331:10 5385:45260:6"
-  echo "t13:"; $SIM "$DIR" t13 1800 -aimlead 175 -aimclear -aimtest -stage "at 15; keys; aimat ENEMY10,ENEMY1 30; aimfire 12" \
+  # far: with the far cars' coarse step (far.c) the raiders killed the car at 440 s leading at 175; at 150 it wins
+  # rt2: LAST RESORT, NOT THE MISSION'S LOADOUT - since aiclear2 (the raiders' turrets on their radar targets, the clear
+  # line) the stock Piranha lost every run tried (about 40 gunner settings: lead 0 - 175, -aimground / -aimclear /
+  # -aimtest, closing speed 5 - 20, cone 0.05 - 0.2, holding 15 - 60, and the original's attack driver; at best dead at
+  # 755 s with ENEMY4 - 7 alive, the 25mm's 300 rounds spent). The 25mm cannon's slot takes a heavy turret cannon
+  # (-gdf 3 tcheavy.gdf, a T.R.I.P. car's salvage) on the gunner's mark (-turretat 8), with aiclear's gunner settings
+  # (lead 120, -aimground, closing at 8, cone 0.2), holding 30, firing within 300 (holding 20, 25, 50, 55, 60, 70 win
+  # too; at 32 and 45 the truck stop fell, at 28 and 35 the run did not end in 1800 s)
+  echo "t13:"; $SIM "$DIR" t13 1800 -aimlead 120 -aimground -aimspeed 8 -aimcone 0.2 -gdf 3 tcheavy.gdf -turretat 8 -aimrange 300 \
+    -stage "at 15; keys; aimat ENEMY10,ENEMY1 30; aimfire 12" \
     -stage "dead ENEMY10,ENEMY1; via 5235:46948:12 5250:46860:10 5240:46780:10 5225:46700:8 5225:46615:8; aimat ENEMY2,ENEMY3 30; aimfire 12" \
     -stage "dead ENEMY2,ENEMY3; $R; aimat ENEMY4,ENEMY5,ENEMY6 30; aimfire 12" \
     -stage "dead ENEMY4,ENEMY5,ENEMY6; aimat ENEMY7 250; aimfire 12" -stage "dead enemy8,enemy9; aimat ENEMY7 40; aimfire 12" | show

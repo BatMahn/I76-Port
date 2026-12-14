@@ -147,4 +147,7 @@ void ai_order(struct game *g, int ent, int target, int behaviour);
 void ai_frame_begin(struct game *g);
 /* the end of the drivers' frame (0x409020's tail): drops a search nobody asked for this frame */
 void ai_frame_end(struct game *g);
+/* aiclear2: 0x413570's test of one object (sphere + grow, then 0x476610 grown, faces off): 1 in the way, 0 not,
+ * -1 not on the collision lists */
+int ai_line_object(struct game *g, int oi, const float p[3], const float v[3], float dt, float grow);
 #endif

@@ -7,6 +7,7 @@
 
 #include "game.h"
 #include "hands.h"
+#include "radar.h"
 
 /* 0x451820: R_y(a) - right (c, 0, -s), up (0, 1, 0), forward (s, 0, c); 0x451880: R_x(a) - up (0, c, s), forward
  * (0, -s, c) (0x452a70 gives sin and cos) */
@@ -113,4 +114,46 @@ unsigned handgun_triggers(const game *g, int fire, int group5, int group6, int r
 void handgun_shot(game *g, int k)
 {
     if (g->hands) hands_shot(g->hands, k, (float)g->time);   /* 0x458710 -> 0x433b70(car, T+0x50) */
+}
+
+void handgun_aim(game *g, int car, int k, const float rest[12], float m[12], float aim[2], float dt)
+{
+    /* fixes: 0x4333f0(W+4, target). The pick: the radar's +0x70 / +0x74 (radar.c, the player's car - the only one
+     * with hand guns in the port) */
+    int t = g->radar && car == g->player && (k == 1 || k == 2) ? g->radar->hand[k - 1] : -1;
+    const game_entity *e = &g->ent[car];
+    if (t >= 0 && t < g->nent) {
+        /* M = 0x42e6d0(muzzle) with the rest matrix just put back: the root's forward row and place in the world */
+        float pos[3], fw[3], a[3], d[3];
+        for (int i = 0; i < 3; i++) {
+            pos[i] = e->pos[i] + e->right[i] * rest[9] + e->up[i] * rest[10] + e->fwd[i] * rest[11];
+            fw[i] = e->right[i] * rest[6] + e->up[i] * rest[7] + e->fwd[i] * rest[8];
+        }
+        /* 0x45d710: the target's point - 0x424130's (the bounding sphere's centre); the structures' ground + 0.6 never
+         * applies (0x46b050 picks cars only) */
+        const game_entity *o = &g->ent[t];
+        for (int i = 0; i < 3; i++) {
+            a[i] = o->pos[i] + o->right[i] * o->bound_centre[0] + o->up[i] * o->bound_centre[1] + o->fwd[i] * o->bound_centre[2];
+            d[i] = a[i] - pos[i];
+        }
+        float hf = sqrtf(fw[2] * fw[2] + fw[0] * fw[0]);
+        float hd = sqrtf(d[0] * d[0] + d[2] * d[2]);
+        float inv = 1.0f / sqrtf(d[1] * d[1] + hd * hd);          /* 0x4529a0 */
+        float sy = d[1] * inv, sh = hd * inv;
+        float fy = fw[1] * (1.0f / sqrtf(fw[1] * fw[1] + hf * hf));
+        float w = asinf(sy / sqrtf(sy * sy + sh * sh)) - asinf(fy); /* 0x497032 twice, fsubp */
+        if (w > 0.174533f) w = 0.174533f;                          /* 0x4a5db4 */
+        if (w < -0.174533f) w = -0.174533f;
+        aim[0] = -w;                                               /* +0x40 */
+    } else aim[0] = 0;
+    /* +0x44 toward +0x40: dt x 4 (0x4a5dbc) of the difference a frame, at once when under 0.005 (0x4a5dc8) or when
+     * dt x 4 is negative or over 0.95 */
+    float rate = dt * 4.0f, diff = aim[0] - aim[1];
+    if (rate < 0 || rate > 0.95f || fabsf(diff) < 0.005f) aim[1] = aim[0];
+    else aim[1] += dt * diff * 4.0f;
+    /* ent+0x18 = 0x4527c0(0x451880(+0x44), rest): the muzzle's rows R_x through the root's; its place the root's */
+    float x[9];
+    rot_x(aim[1], x);
+    mul3(x, rest, m);
+    memcpy(m + 9, rest + 9, 3 * sizeof *m);
 }

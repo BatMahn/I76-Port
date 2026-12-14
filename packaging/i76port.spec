@@ -30,14 +30,15 @@ cat > %{buildroot}%{_datadir}/applications/i76-port.desktop <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Interstate '76 port
-Comment=Native port of Interstate '76 (needs your own copy of the game in ~/I76-game)
-Exec=i76
+Comment=Native port of Interstate '76 (needs your own copy of the game: the launcher asks for its folder)
+Exec=i76splash
 Terminal=false
 Categories=Game;
 DESKTOP
 
 %files
 %{_bindir}/i76
+%{_bindir}/i76splash
 %{_bindir}/i76view
 %{_bindir}/i76tool
 %{_bindir}/i76sim

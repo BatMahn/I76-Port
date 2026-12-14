@@ -13,8 +13,8 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t02 ]; then
   # the race on the keys through the race's own paths (racing1 .. racing4) at up to 55 units a second, then brownfld
   # to the Leadsled gang, who sit at leveland's start until the player comes; the gunner fires only while aimed
   R="8460:43590:55 8585:43470:55 8505:43335:55 8375:43410:55 8190:43395:55 8110:43395:55 7960:43395:55 7860:43395:55"
-  R="$R 7575:43390:55 7520:43570:55 7680:43700:55 7835:43985:55 7750:44190:55 8140:44270:55 8385:44310:55 8430:44315:55"
-  R="$R 8750:44475:55 8960:44475:55 8985:44625 8985:44785 8965:44940 8835:45230 8695:45430 8605:45740 8605:46075"
+  R="$R 7575:43390:55 7520:43570:55 7680:43700:35 7835:43985:28 7750:44190:45 8140:44270:55 8385:44310:55 8430:44315:55"
+  R="$R 8750:44475:50 8960:44475:30 8985:44625 8985:44785 8965:44940 8835:45230 8695:45430 8605:45740 8605:46075"
   # routes3: then road 7 (Leveland's road, all its points, at 25) north to the school - with the routes the gang drive
   # it to the school when the player comes, and the gunner's straight line from brownfld's end sticks on the hills
   L="8605:46140:25 8605:46155:25 8605:46205:25 8605:46255:25 8605:46305:25 8605:46352:25 8605:46408:25 8605:46466:25 8605:46527:25"
@@ -32,20 +32,36 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t02 ]; then
   L="$L 8932:48559:25 8949:48606:25 8944:48656:25 8926:48705:25 8903:48751:25 8874:48795:25 8842:48836:25 8806:48873:25 8768:48907:25"
   L="$L 8728:48938:25 8685:48966:25 8642:48991:25 8598:49015:25 8550:49038:25 8502:49060:25 8455:49081:25 8408:49102:25 8361:49124:25"
   L="$L 8315:49147:25 8271:49172:25 8229:49202:25 8192:49238:25 8164:49281:25 8151:49330:25 8150:49385:25 8150:49435:25"
+  # tune1 (0.14.0): released at 97, not 93 (Taurus now starts at about 100 and the keys, released beside him, backed
+  # into him until 110); 35 / 28 up the crest at (7835, 43985) and 50 / 30 over the finish (at 55 the car flew off the
+  # crest at 178 s and rolled at the finish at 198 s); the gunner tests and leads its shots (-aimtest -aimlead 175:
+  # 3179 shots, 100 hits, the guns ran dry with ledsled and wingman1 untouched at the school)
+  # far: with the far cars' coarse step (far.c) the car circles Taurus at the line until 86 s and, released at 97,
+  # crossed the line early ("You gotta line-up to race", 100.9 s); released at 93 it lines up
   echo "t02:"; $SIM "$DIR" t02 1500 -chase taurus -goto wtrtank@85:10 -release 93 3000 -via "$R $L" \
-    -aimat "ledsled,wingman1,wingman2" 40 -aimfire 12 | show
+    -aimat "ledsled,wingman1,wingman2" 40 -aimfire 12 -aimtest -aimlead 175 | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t03 ]; then
   # the script's own fight1 / radar paths to where objective 2 starts, then with Taurus, fighting whoever comes within
-  # 100; once objective 3 is done, the gunner north of the Bar-D
-  A=""
-  # routes3: from 230 s (objective 2 is done at 223 s) the script's fight2 path to the Bar-D, fighting whoever comes
-  # within 100 there - following Taurus, the harness's car fell 500 units behind him and rolled at 450 s
-  for e in enemy1 enemy3 enemy4 enemy5 enemy6 enemy2; do A="$A -attack $e@61~100"; done
-  for e in enemy1 enemy3 enemy4 enemy5 enemy6 enemy2; do A="$A -attack $e@231~100"; done
-  echo "t03:"; $SIM "$DIR" t03 1600 -goto fight1@0:30 -goto radar@50:30 -chase taurus@60 -goto fight2@230:30 $A \
-    -release 1130 3000 -via "1613:46690" -aim 1630 46555 125 -fire "1200-3000:12" | show
+  # 100 (tune1: then the Bar-D and its defenders, below)
+  # tune1 (0.14.0): no fight2 path at 230 s - enemy1 lived on, Taurus stayed with him and objective 2 came at 389 s;
+  # following Taurus it comes at 258.6 s. Then the Bar-D is shot down first, as soon as the car reaches it (the
+  # script's success, m8@2999 - 3037, wants the Bar-D dead and every enemy dead, in either order): fighting the
+  # defenders first, the car's 50cal and cannon were shot off (weapons as components: "weapon 3 / 4 is gone" by 915 s)
+  # and it had nothing left for the Bar-D; then the gunner, not the attack driver, takes the defenders (with the
+  # attack driver, Taurus - now driving his "overdone" path past the Bar-D - rolled in the brawl at 700 - 740 s)
+  # far: with the far cars' coarse step (far.c) enemy1 and enemy3 held the attack driver in a ditch at (900, 48940)
+  # from 100 s to the end; the radar goto from 52 s instead of 50 meets the fight elsewhere
+  # rt1: with the drivers' clear line (0x413570) and the computer's radar targets (0x420170) the attack driver fought
+  # enemy1 / enemy3 in the ditch at (900, 48900) from 61 s for 270 s without killing either and the car died on its
+  # roof at 330.5 s; now the keys' gunner takes them from 61 s (at 25, leading by 175, firing only on shots that
+  # would meet: objective 2 at 225.5 s), then the chase entry again (Taurus; the -attack entries for whoever comes within
+  # 100 are gone) to the Bar-D as before
+  echo "t03:"; $SIM "$DIR" t03 1600 -goto fight1@0:30 -goto radar@52:30 -chase taurus@60 \
+    -stage "at 61; keys; aimat enemy1,enemy3 25; aimfire 12; aimlead 175; aimtest" -stage "dead enemy1,enemy3; auto" \
+    -stage "near 1598 46774 80; keys; aim 1630 46555 125; aimfire 12; aimcone 0.1" \
+    -stage "dead barD; aimat enemy4,enemy2,enemy5,enemy6 30; aimfire 12; aimcone 0.1" | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t04 ]; then
@@ -77,6 +93,10 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t05 ]; then
   V="$V 7639:43941:35 7592:43920:35 7541:43912:35 7488:43910:35 7436:43910:35 7382:43910:35 7370:43910:57 6885:43910:57"
   V="$V 6620:43905:57 6580:43889:35 6536:43865:35 6500:43829:35 6474:43785:35 6458:43737:35 6449:43687:35 6445:43637:35"
   V="$V 6446:43586:35 6448:43535:35 6452:43485:35 6455:43434:35 6455:43385:35 6470:43335:10"
-  echo "t05:"; $SIM "$DIR" t05 1500 -drive "0:1:0 30:1:-1 30.4:1:0 60:-1:0" -release 60 3000 -aimat "enemy10,enemy11,ENEMY1" 40 -aimfire 12 \
-    -viafrom 400 -viadamp 0.2 -via "$V" | show
+  # tune1 (0.14.0): enemy10 closed in on the gunner at 40 and the two danced within 10 units of each other (it fired
+  # only within 0.05 of its mark): the gunner holds 30, fires within 0.3 and closes at up to 25 (ENEMY1 waits 1,300 to
+  # the north); the keys' route starts once objective 2 is done (a stage) rather than at 400 s - objective 2 came at
+  # 608.6 s, after which the route reaches the field 196 s after objective 3 is given, as before
+  echo "t05:"; $SIM "$DIR" t05 1500 -drive "0:1:0 30:1:-1 30.4:1:0 60:-1:0" -release 60 3000 -aimat "enemy10,enemy11,ENEMY1" 30 -aimfire 12 \
+    -aimcone 0.3 -aimspeed 25 -viadamp 0.2 -stage "obj 2; via $V" | show
 fi

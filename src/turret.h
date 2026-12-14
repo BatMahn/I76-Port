@@ -37,10 +37,9 @@
  * from 0x401290) -> 0x4089d0 sets it (0x456810) for every turret of a car that is not the player's. The radar
  * target of a car is set only by the player's keys (0x481d00 -> 0x4218a0 / 0x421760 / 0x421540 / 0x421640) and by
  * the network (0x42ac90, 0x466980) - and (aimtests) every frame by 0x420170 for every other car: its driver's
- * order target, the player's car for a class-8 object (ai_aim.h). The port holds 0x420170 back (i76sim -radars), so
- * there a driver's turrets go back to rest and stay there, and its aim test (0x413b10) sees the gun at rest - a turret
- * car fights like one with a gun that points ahead. The port's radar target is proj.c's: radar.c sets the player's
- * from the radar keys (radar.h), ai_aim.c the other cars' (held back), the harnesses any car's
+ * order target, the player's car for a class-8 object (ai_aim.h; in the game since aiclear2 - i76sim -noradars leaves
+ * a driver's turrets at rest, the gun pointing along its hardpoint). The port's radar target is proj.c's: radar.c
+ * sets the player's from the radar keys (radar.h), ai_aim.c the other cars', the harnesses any car's
  * (proj_set_radar_target).
  */
 #ifndef I76_TURRET_H

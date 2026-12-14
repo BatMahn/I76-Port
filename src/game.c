@@ -22,6 +22,8 @@
 #include "special.h"
 #include "melee.h"
 #include "heli.h"
+#include "far.h"
+#include "vsf.h"
 
 static void logf_(game *g, const char *fmt, ...)
 {
@@ -96,6 +98,16 @@ static int game_steps(float dt)
 
 static float game_step_len(float dt, int n) { return (1.0f / (float)n) * dt; }
 
+/* 0x429c70's choice (far.c): a car far from the camera (0x4042c0(car, 25) == 2) gets the coarse step 0x473440 with the
+ * whole dt; else, after 0x475b40 if the coarse step moved it last, the full steps */
+static void car_steps(game *g, game_entity *e, const dyn_world *w, float dt)
+{
+    dyn_car *c = &e->car;
+    if (far_car(g, e)) { dyn_coarse(c, w, dt); return; }
+    if (c->flags & DYN_COARSE) dyn_uncoarse(c, w, dt);
+    for (int n = game_steps(dt), k = 0; k < n; k++) dyn_step(c, w, game_step_len(dt, n), dt);
+}
+
 /* testing: the player's car's driver (the harness's -chase / -goto). The original runs every driver from the script
  * in 0x409020, after all the cars' steps (0x425a20 at 0x402333, 0x409020 at 0x402359); the port ran this one before
  * its own step until routes3 */
@@ -120,7 +132,7 @@ static void car_step(game *g, game_entity *e, float dt)
 {
     dyn_car *c = &e->car;
     dyn_world w = { g, world_ground, world_surface, world_terrain };
-    for (int n = game_steps(dt), k = 0; k < n; k++) dyn_step(c, &w, game_step_len(dt, n), dt);   /* 0x429c70 */
+    car_steps(g, e, &w, dt);   /* 0x429c70 */
     car_sync(e);
     if (c->hit) sfx_play(g, "vtcoll.wav", (int)(e - g->ent));   /* 0x472890 */
     if (c->hit) combat_ground_hit(g, (int)(e - g->ent));   /* 0x472890 -> 0x45d7c0 */
@@ -259,7 +271,12 @@ static int world_action(void *user, fsm_run *run, int m, int id, int argc)
         return -1;
     }
     case FSM_CAMISARRIVED: return g->cam_arrived;
-    case FSM_ISKEYPRESS: return g->key_pressed;                    /* 0x480720 */
+    case FSM_ISKEYPRESS:
+        /* fixes: 0x480720 - marks the poll (0x4df014); the waiting key sets the answer when 0x4806a0 makes it 0x20
+         * (MAIN_MENU: GAMEKEY.MAP's Esc) and is taken; the answer (0x4df010) stays until 0x480870 clears it */
+        g->key_polled = 1;
+        if (g->key_waiting) { g->key_waiting = 0; g->key_pressed = 1; }
+        return g->key_pressed;
     case FSM_ISCBEMPTY: return snd_radio_empty(g->sound);   /* case 76 */
     case FSM_KILLCB: snd_radio_clear(g->sound); return -1;  /* case 80: 0x46fd20 */
     case FSM_STOPCB: snd_radio_stop(g->sound); return -1;   /* case 95 */
@@ -525,6 +542,13 @@ static void car_setup(game *g, game_entity *e, int player)
         }
         if (vdf.drag > 0) drag = vdf.drag;
         if (vdf.has_colp) { have_colp = 1; memcpy(colp, vdf.colp, sizeof colp); }
+        /* aiclear2: a part of class 34 (0x22) becomes the radar entity (0x494790 -> 0x425700 with the part's +0x5c;
+         * row 15 of 0x4d3c20, set-up 0x41fff0 hangs it on the vehicle's +0x434); without one 0x421ba0 answers 0 and
+         * 0x4202d0 / 0x420170 never run for the car. Group 0, the intact car (every VDF on the disc has the part
+         * there or in no group) */
+        e->has_radar = 0;
+        for (int k = 0; k < vdf.geo.nparts && vdf.geo.ngroups > 0; k++)
+            if (vdf.geo.part[k].cls == 34) e->has_radar = 1;
         uint8_t *d3 = i76fs_read(g->fs, "compnent.cdf", &l3);
         if (d3 && !cdf_load(d3, l3, &cdf) && vcf.engine < (uint32_t)cdf.nengine && vcf.brakes < (uint32_t)cdf.nbrakes &&
             vcf.suspension < (uint32_t)cdf.nsuspension && vdf.mass > 0) {
@@ -654,6 +678,7 @@ game *game_new_car(i76fs *fs, const char *mission, const char *car, char *err, s
     g->sfx = sfx_new();
     g->sact = sact_new(g);                         /* sact.c: the gates (0x4330e0, 0x432b90) */
     heli_new(g);                                   /* heli.c: sets g->heli (class 9: 0x431390, 0x4313f0) */
+    vsf_load(g, mission);                          /* carry: 0x485030's vehscn.vsf in a T.R.I.P. mission */
     g->script = fsm_start(&g->msn->fsm, world_action, g);
     if (!g->script) { snprintf(err, errn, "out of memory"); game_free(g); return NULL; }
     return g;
@@ -673,6 +698,7 @@ void game_free(game *g)
     sact_free(g->sact);
     heli_free(g->heli);
     melee_free(g->melee);
+    vsf_free(g);                                   /* carry */
     for (int i = 0; i < g->nent; i++) free(g->ent[i].ai);
     ai_world_free(&g->ai);
     fnt_free(g->font);
@@ -686,10 +712,23 @@ void game_free(game *g)
     free(g);
 }
 
+int game_poll_freeze;   /* fixes: game.h */
+
 void game_tick(game *g, const game_input *in, float dt)
 {
     if (g->ended) return;
-    g->key_pressed = in->any_key;
+    {
+        /* fixes: 0x480870 after 0x480290, before the scripts. Asked last frame: the poll mark is cleared, the frame's
+         * key is left for isKeypress and the player's keys are not read (0x481d00 skipped; 0x480290 read no controls).
+         * Otherwise the keys are handled (the front end's) and the answer is cleared (0x480906) - also not while a
+         * driveControl holds the player's car (0x409b70). A left click in the game sets the answer (0x403029) */
+        int polled = g->key_polled;
+        g->key_polled = 0;
+        g->key_waiting = polled && in->any_key;
+        g->key_pressed |= in->click;
+        if (!polled && (g->player < 0 || !sact_driven(g, g->player))) g->key_pressed = 0;
+        g->keys_off = polled && game_poll_freeze;   /* held back (game.h) */
+    }
     if (g->cam_mode == 2) {
         /* the travelling camera reaches its path's end */
         const fsm_path *path = &g->msn->fsm.path[g->cam_path];
@@ -720,7 +759,7 @@ void game_tick(game *g, const game_input *in, float dt)
         /* While the script holds the camera (pushCam .. popCam) it also drives the player's car - T01 opens with
          * `goto` on it - and the keys are left alone. That the original shuts the keys out exactly then is the
          * port's reading (ASSUMPTIONS.md) */
-        if (!g->cine && !sact_driven(g, g->player)) {   /* sact.c: 0x505494, a driveControl on the player's car */
+        if (!g->cine && !sact_driven(g, g->player) && !g->keys_off) {   /* sact.c: 0x505494, a driveControl on the player's car */
             /* 0x481d00, once a frame: the keys' ramps, the handbrake, the gear selector */
             dyn_keys(c, in->up, in->down, in->right, in->left, dt);
             if (!in->up && !in->down && !in->right && !in->left) {
@@ -743,7 +782,7 @@ void game_tick(game *g, const game_input *in, float dt)
             }
         }
         /* 0x429c70: the frame's time in equal pieces of under 0.05 s */
-        for (int n = game_steps(dt), k = 0; k < n; k++) dyn_step(c, &w, game_step_len(dt, n), dt);
+        car_steps(g, e, &w, dt);
         car_sync(e);
         /* 0x472890 plays "vtcoll.wav" at the car that hit the ground hard */
         if (c->hit) { sfx_play(g, "vtcoll.wav", g->player); combat_ground_hit(g, g->player); c->hit = 0; logf_(g, "hit the terrain"); }
@@ -761,6 +800,7 @@ void game_tick(game *g, const game_input *in, float dt)
     debris_tick(g, dt);                            /* debris.c: wrecks' tails (0x42b830), flying pieces, flashes */
     light_tick(g);                                 /* light.c: 0x42d660's light parts, the projectiles' lights */
     g->time += dt;
+    far_mark(g);                               /* far.c: 0x42b810 as the drivers will ask it, after the steps */
     ai_frame_begin(g);                         /* 0x409020: the cars' reach, before the script's orders */
     /* the script: every machine once per frame (how often the original runs them is not traced yet) */
     for (int m = 0; m < fsm_machines(g->script); m++) fsm_run_machine(g->script, m);

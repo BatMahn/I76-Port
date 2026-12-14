@@ -19,6 +19,7 @@
 #include "handgun.h"
 #include "proj.h"
 #include "special.h"
+#include "gunmodel.h"
 #include "turret.h"
 #include "heli.h"
 
@@ -47,6 +48,7 @@ typedef struct {
     uint32_t htype;
     turret  *tur;                  /* turret.c: a turret's parts (hardpoint type 3), NULL otherwise */
     int      hand;                 /* handgun.c: 1 / 2 a hand gun (0x433e40), 0 a .VCF's weapon */
+    float    aim[2];               /* fixes: a hand gun's muzzle pitch, wanted / now (0x4333f0: its record +0x40 / +0x44) */
     int      hp, hp_max;           /* W+0xc, T+0x5c: GDFC +0x30 (0x457160); the .VCF's weapons are components 10 - 16 */
 } weapon;
 
@@ -187,7 +189,10 @@ static void vehicle_setup(game *g, int i, cent *ce)
         /* 0x457160: the ammunition is GDFC +0x5e (two copies of it, the lesser kept) */
         w->ammo = (int)w->d.rounds;
         w->hp = w->hp_max = (int)w->d.hp;            /* W+0xc = T+0x5c (0x457160) */
+        int gm0 = g->scn && g->ent[i].scene_id >= 0 ? scene_object_models(g->scn, g->ent[i].scene_id) : 0;   /* fidrender */
         if (type == 3) w->tur = turret_new(g, i, vcf.weapon[k].gdf, &w->d, hm);   /* 0x486db0, 0x457160 */
+        else gunmodel_add(g, i, vcf.weapon[k].gdf, (int)type, hm);                /* glitch: 0x486db0, types 1, 2, 5 */
+        gunmodel_note(g, i, ce->nweap, gm0, hm);   /* fidrender: the weapon's models, for a wreck to throw (debris.c) */
         ce->nweap++;
     }
     /* 0x433810 -> 0x433e40: the driver's hand guns, after the .VCF's weapons (the port: the player's car only -
@@ -845,6 +850,8 @@ void combat_tick(game *g, unsigned fire_mask, float dt)
                 turret_wear(c->e[i].w[k].tur, weapon_share(&c->e[i].w[k]));   /* 0x455560: W+0xc / T+0x5c */
                 turret_frame(g, c->e[i].w[k].tur, dt, c->e[i].w[k].m);
             }
+            else if (c->e[i].w[k].hand)   /* fixes: 0x455560's family-1 row: 0x4333f0 with 0x421d30(car, 8 / 0x10) */
+                handgun_aim(g, i, c->e[i].w[k].hand, c->e[i].w[k].hm, c->e[i].w[k].m, c->e[i].w[k].aim, dt);
     for (int i = 0; i < g->nent; i++) {
         cent *ce = &c->e[i];
         for (int k = 0; k < ce->nweap; k++) weapon_frame(g, i, &ce->w[k], dt);
@@ -1158,6 +1165,21 @@ int combat_weapon_hp(const game *g, int ent, int k, int *hp, int *hp_max)
     return 1;
 }
 
+/* carry: 0x4552a0(car, mount, ammunition, hit points) from vehscn.vsf's WPST: the weapon on that mount gets the hit
+ * points (W+0xc) and, unless -1, the ammunition (W+0x18); no weapon there: 0x4dc348's message */
+int combat_weapon_set(game *g, int ent, int mount, int hp, int ammo)
+{
+    if (!g->combat || ent < 0 || ent >= g->nent) return 0;
+    cent *ce = &g->combat->e[ent];
+    for (int k = 0; k < ce->nweap; k++)
+        if (!ce->w[k].hand && ce->w[k].mount == mount) {
+            ce->w[k].hp = hp;
+            if (ammo != -1) ce->w[k].ammo = ammo;
+            return 1;
+        }
+    return 0;
+}
+
 int combat_weapons(const game *g, int ent, char names[][17], int ammo[], int max)
 {
     if (!g->combat || ent < 0 || ent >= g->nent) return 0;
@@ -1259,9 +1281,8 @@ void combat_pull(game *g, int ent, int k)
 static int line_blocked(const game *g, const float p0[3], const float p1[3], int ignore, int all)
 {
     /* the parts of the solid structures as projectile_hits sees them (kind 0x1000 left out), the segment as one
-     * step of time 1. (t0913: 0x413570 itself walks the same collision lists as the shots - every structure class
-     * 0x46b480 gives a kind - with each object's sphere + 3 (0x41370a) and 0x476610 grown by 3, faces off
-     * (0x413762 / 0x413768); the drivers' test below keeps classes 2, 7, 10 and no growth: KNOWN_ISSUES) */
+     * step of time 1. (The drivers' clear line, 0x413570, is ai_combat.c's own since aiclear2: every object of the
+     * collision lists with its sphere + 3 and 0x476610 grown by 3, faces off; combat_blocked is the harness's) */
     float v[3], lo[3], hi[3];
     if (!g->combat) return 0;
     for (int i = 0; i < 3; i++) {
@@ -1349,4 +1370,13 @@ static void game_logf(game *g, const char *fmt, ...)
     vsnprintf(line, sizeof line, fmt, ap);
     va_end(ap);
     game_log(g, line);
+}
+
+int combat_hand_gun(const game *g, int ent, int k)
+{
+    if (!g->combat || ent < 0 || ent >= g->nent) return 0;
+    const cent *ce = &g->combat->e[ent];
+    for (int j = 0; j < ce->nweap; j++)
+        if (ce->w[j].hand == k) return 1;
+    return 0;
 }

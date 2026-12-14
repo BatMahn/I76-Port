@@ -41,6 +41,7 @@ typedef struct {
     float yaw;                   /* heading, from fwd */
     dyn_car car;                 /* every vehicle has one; only the player's and driven ones are stepped */
     int   has_car;
+    int   has_radar;             /* aiclear2: its VDF has a class-34 part (the radar entity, 0x41fff0 -> vehicle +0x434) */
     int   solid;                 /* takes part in collisions (col.c) */
     float bound_centre[3], bound_radius;   /* the models' bounding sphere, in the object's space */
     ai_car *ai;                  /* its driver (ai.h); NULL for anything that is not a car */
@@ -51,7 +52,7 @@ typedef struct {
 /* the original's digital controls (INPUT.MAP: throttle_up / throttle_down / steer_right / steer_left / e_brake) and
  * its gear selector keys (shift_up, shift_down, reverse_direction: act once per press) */
 #define GAME_TRACE_SLOTS 8192
-typedef struct game_input { int up, down, right, left, ebrake, shift_up, shift_down, reverse; int any_key; /* a key went down this frame */
+typedef struct game_input { int up, down, right, left, ebrake, shift_up, shift_down, reverse; int any_key, click; /* isKeypress (0x480720): the key with GAMEKEY code 0x20 (MAIN_MENU, Esc) / the left button (0x402c90) went down this frame */
                  unsigned fire; /* the port's control: bit k holds the trigger of the player's k-th weapon (combat.h) */
                  /* input.h: the analog throttle / steer (16.16, used while none of the four keys is held: 0x481d77) and
                   * the weapon functions (0x455d90: wgroup.h) */
@@ -97,7 +98,10 @@ typedef struct game {
     /* the script's camera (pushCam .. popCam): 0 none, 1 camObjObj (from an object, at another), 2 camPosObj /
      * camTransObj (from a path, at an object), 3 camObjDir (from an object, in a direction) */
     int          cine, cam_mode, cam_from, cam_at, cam_path, cam_arrived, key_pressed;
+    int          key_polled, key_waiting, keys_off;   /* fixes: 0x4df014 (a script asked isKeypress), the key 0x480870 left to it (0x4defc8), this frame skips 0x481d00 */
     float        cam_offset[3], cam_height, cam_speed, cam_along, cam_yaw, cam_pitch;
+    int          view_kind;     /* cockpit: the view's kind 0x4a8480 as dash.c last left it (0 the cockpit, 5 the
+                                 * script's camera; 0 without dash.c) - read by hud.c's radar (0x4208f0) */
     int          unhandled[FSM_ACTION_COUNT + 1];   /* calls to actions the port does not implement yet */
     combat_sys  *combat;        /* hit points, damage, weapons (combat.c) */
     struct ground *ground;      /* drivable structure surfaces (ground.c, 0x5773bc) */
@@ -110,8 +114,11 @@ typedef struct game {
     struct hands *hands;        /* dash.c's driver's arms (hands.h), NULL without a cockpit: the hand guns (handgun.h) */
     struct special_store *special; /* every car's specials (special.h: vehicle +0x3ec .. +0x3f4), made at the first use */
     struct melee *melee;        /* single-player melee (melee.h), NULL in other missions */
+    struct vsf_game *vsf;       /* carry: the field salvage list and options (vsf.h) */
     struct sact_sys *sact;      /* sact.c: gates, structures' destroy, helicopters' height, artillery, cameras */
     struct heli_sys *heli;      /* heli.c: the helicopters (class 9) */
+    int          far_known;     /* far.c: the camera record's place (+0x160) and 0x43ca60's +0x18, handed in by the */
+    float        far_cam[3], far_radius;   /* front end after each tick (far_camera); none: no car is far */
 } game;
 
 /* NULL on failure with the reason in err */
@@ -133,6 +140,10 @@ int col_shot_part(game *g, int ent, int k, const float p[3], const float v[3], f
 int col_line_part(const game *g, int ent, int k, const float p[3], const float v[3], float dt, float grow);
 /* a line in the script's message log (what i76sim prints and the heads-up text shows) */
 void game_log(game *g, const char *line);
+/* fixes: 1 - a frame after a script asked isKeypress reads none of the player's keys (0x480290 skips the controls and
+ * 0x480870 skips 0x481d00 while 0x4df014 is set). Held back (0: the keys are read; i76sim -keyfreeze sets it): with it
+ * eight of the scripts/ harness runs no longer win (ASSUMPTIONS.md) */
+extern int game_poll_freeze;
 /* advance by dt seconds of real time */
 void game_tick(game *g, const game_input *in, float dt);
 /* the port's own heads-up text (not the original's dashboard): speed, gear and rpm, the script's recent messages,

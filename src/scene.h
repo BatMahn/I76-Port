@@ -36,6 +36,9 @@ int scene_object_add_model(scene *s, int id, const char *name, const float right
                            const float pos[3]);
 int scene_object_model_local(scene *s, int id, int k, const float right[3], const float up[3], const float fwd[3],
                              const float pos[3]);
+/* gunmodel.c: object id's model k is drawn only - scene_object_piece / scene_object_part skip it and the bounds leave
+ * it out, so what the game collides with stays as it was */
+int scene_object_model_visual(scene *s, int id, int k);
 /* an object's bounding centre (in its own space) and radius; -1 if it has no models */
 /* one of an object's models as a box in its own space, with where that space is in the world; -1 if none */
 int scene_object_part(scene *s, int id, int k, float lo[3], float hi[3], float *radius, float pos[3], float r[3], float u[3], float f[3]);
@@ -72,6 +75,10 @@ int scene_sky_colour(const scene *s, uint8_t rgb[3]);
 /* terrain and roads within radius of the camera, all models within radius - everything into I76.EXE's depth buckets
  * (bucket.h) and painted far to near over the sky (0x407550) */
 void scene_draw(scene *s, swr_target *t, const swr_camera *c, float radius);
+/* cockpit: the rear-view mirror's cheaper view (0x471390 with option 0x5e14dd = 1): scene_draw without the terrain,
+ * the roads, the ground scatter, the shadows and the sky - the objects, effects, smoke and flames only, into depth
+ * buckets ranged -10 .. 500 (0x5f31a4 / 0x5f319c), over whatever the picture holds */
+void scene_draw_objects(scene *s, swr_target *t, const swr_camera *c, float radius);
 /* light.c's hooks: is the mission's time of day a night one (0x43a090 not 1); a car's light parts (0x42d660: class 71
  * parts and the headlight mask shown while head, class 72 parts while brake); the frame's point lights (0x43a1f0
  * kind 0; ignored by day), cleared and added again each frame */
@@ -84,6 +91,8 @@ void scene_light_point(scene *s, const float pos[3], float range);
 void scene_object_class(scene *s, int id, int cls);
 /* dash.c: leave an object out of scene_draw (I76.EXE 0x424550 skips the object a cockpit camera follows) */
 void scene_hide(scene *s, int id, int hidden);
+/* glitch: the object scene_hide left out (-1 none) - debris.c leaves out the muzzle flashes under it as well */
+int scene_hidden_object(const scene *s);
 /* melee.c: the object is taken away for good (0x423eb0) - nothing of it is drawn again */
 void scene_remove(scene *s, int id);
 /* dash.c: one model at a place in the world, lit and coloured as scene_draw's models are, with the paint of object id
@@ -119,4 +128,34 @@ int  scene_draw_scatter(scene *s, swr_target *t, const swr_camera *c, const char
 /* fx.c: a smoke particle as swr_sprite_tbl draws it; from the overlay it goes into scene_draw's depth buckets */
 void scene_draw_smoke(scene *s, swr_target *t, float x0, float y0, float x1, float y1, float iz, const tex_image *tex,
                       const uint8_t *pal, const uint8_t *tbl);
+/* fidrender: the depth buckets' links (I76.EXE 0x48d530 / 0x48d400 / 0x48d820, bucket.h): scene_links_clear empties
+ * them (the broad phase makes them anew every frame), scene_link(fixed, mover) for a mover whose reach overlaps a
+ * fixed object's in 0x469db0 (object ids); in scene_draw the mover's faces are then painted in the fixed object's
+ * face tree, in the nearer of the two's buckets */
+void scene_links_clear(scene *s);
+void scene_link(scene *s, int fixed, int mover);
+/* fidrender: fx.c's effects as the type-7 bucket drawer 0x48cef0 draws them (level 0, shade 0.9 at every corner, the
+ * faces in order); and one polygon filed by its nearest corner's depth as a record of the given type (the flame
+ * streams: 8), painted at once outside scene_draw */
+int scene_draw_facing(scene *s, swr_target *t, const swr_camera *c, const char *model, const float r[3], const float u[3],
+                      const float f[3], const float p[3], const char *from, const char *to);
+void scene_draw_poly(scene *s, swr_target *t, const swr_camera *c, const swr_vertex *v, int n, const swr_paint *p, int type);
+/* fidrender: the mirror's (0x471390) and the radar camera's (0x4210b0) view - the objects as 0x424550 files them (no
+ * shadows, headlight masks or ground scatter); objects_only: no terrain, roads, pads or sky either, the buckets ranged
+ * -10 .. 500 (the mirror's option 1 and the radar camera) */
+void scene_draw_side(scene *s, swr_target *t, const swr_camera *c, float radius, int objects_only);
+/* fidrender: model k of object id at detail levels 1 .. 3 (names[1 .. 3]; level 0 stays the model as added) - the
+ * fixed guns' GGEO groups (gunmodel.c, 0x493c90) */
+int scene_object_model_levels(scene *s, int id, int k, const char *const names[4]);
+/* fidrender: a model under object id (debris.c's muzzle flashes): in scene_draw its faces join the object's face tree */
+int scene_draw_attached(scene *s, swr_target *t, const swr_camera *c, int id, const char *model, const float r[3],
+                        const float u[3], const float f[3], const float p[3], const char *from, const char *to);
+/* fidrender: model k of object id - its model's name and frame in the object's space (right, up, fwd, pos; 1 when it
+ * is hidden, -1 none); and hiding it (not drawn, no shadow) - a gun thrown off a wreck (debris.c) */
+int scene_object_model_info(const scene *s, int id, int k, char name[17], float local[12]);
+int scene_object_model_hide(scene *s, int id, int k, int hidden);
+/* fidrender: the 3D dashboard's one face tree (0x435be0) - scene_draw_model's models between these two (outside
+ * scene_draw) painted at scene_tree_end in the tree's order with no depth test */
+void scene_tree_begin(scene *s);
+void scene_tree_end(scene *s, swr_target *t, const swr_camera *c);
 #endif

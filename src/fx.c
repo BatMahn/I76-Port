@@ -11,6 +11,7 @@
 
 #include "bwd2.h"
 #include "debris.h"
+#include "flame.h"
 #include "defs.h"
 #include "game.h"
 #include "proj.h"
@@ -167,12 +168,25 @@ static const char *load_file(game *g, fx_sys *f, const char *xdf)
 
 static void smoke_draw_all(game *g, fx_sys *f, swr_target *t, const swr_camera *c);
 
+/* fidrender: the flame streams' polygons into the depth buckets (0x46d3d0: type 8, keyed by the nearest corner) */
+static void flame_sink(void *ctx, swr_target *t, const swr_camera *c, const swr_vertex *v, int n, const swr_paint *p)
+{
+    scene_draw_poly(ctx, t, c, v, n, p, 8);
+}
+
+static void flames(game *g, swr_target *t, const swr_camera *c)
+{
+    flame_set_sink(flame_sink, g->scn);
+    proj_flame_draw(g, t, c);
+    flame_set_sink(NULL, NULL);
+}
+
 static void draw(void *ctx, swr_target *t, const swr_camera *c, float radius)
 {
     game *g = ctx;
     fx_sys *f = g->fx;
     if (!f) return;
-    if (!f->nlive) { smoke_draw_all(g, f, t, c); proj_flame_draw(g, t, c); debris_draw(g, t, c, radius); return; }
+    if (!f->nlive) { smoke_draw_all(g, f, t, c); flames(g, t, c); debris_draw(g, t, c, radius); return; }
     /* 0x407550 -> 0x58c4a0: the model turned about the vertical to face the camera (flag 0x40, 0x434a40) */
     float a = -c->fwd[0], b = -c->fwd[2], n2 = a * a + b * b;
     if (n2 < 1e-5f) { a = 0; b = -1; }
@@ -195,10 +209,10 @@ static void draw(void *ctx, swr_target *t, const swr_camera *c, float radius)
             lower(frame, d->names[e->frame < d->ntex ? e->frame : d->ntex - 1], sizeof frame);
             to = frame;
         }
-        scene_draw_effect(g->scn, t, c, d->key, r, u, fw, e->pos, d->ntex ? d->tex : NULL, to);
+        scene_draw_facing(g->scn, t, c, d->key, r, u, fw, e->pos, d->ntex ? d->tex : NULL, to);   /* fidrender: 0x48cef0 */
     }
     smoke_draw_all(g, f, t, c);
-    proj_flame_draw(g, t, c);                      /* flame.c: the flame streams */
+    flames(g, t, c);                               /* flame.c: the flame streams (fidrender: into the buckets) */
     debris_draw(g, t, c, radius);                  /* debris.c: flying pieces, muzzle flashes */
 }
 

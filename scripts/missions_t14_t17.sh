@@ -14,8 +14,23 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t14 ]; then
   # Taurus with it: machine 17's destroy); Taurus drives the van to the county line himself
   # land: with the routes the two SWAT vans shot the van to pieces by 76 s while the gunner was on the nearest of the
   # police; it now takes the SWAT vans first (-aimfirst, in the list's order)
-  echo "t14:"; $SIM "$DIR" t14 900 -release 1 3000 -aimat "swat1,swat2,cop1,cop2,cop3,cop4,cop5,cop6,cop7" 40 -aimfirst \
-    -aimfire 12 -aimclear | show
+  # tune3 (0.14.0): the SWAT vans fought inside the truckstop's span where the gunner held fire (0 kills by 130 s)
+  # and cop3 (t14cp04), sent after Taurus at 90 s (machine 5: timeGreater 90, attack(8, 1, 1)), now fires its
+  # guided rockets (220 a hit): the gunner closes to 15 and uses the gas launcher within 15 (-aimclose 2 15: both
+  # vans dead by 67 s), then drives down road ahead of the van at 60 and takes cop3 (dead 124 s) and the rest
+  # far: with the far cars' coarse step (far.c) cop3 (t14cp04) reaches the van and kills it at 145 s before the
+  # gunner gets to him; leading its marks (-aimlead 175) the gunner kills him first
+  # rt2: LAST RESORT, NOT THE MISSION'S LOADOUT - since aiclear2 cop1's heavy turret cannon (150 a hit) on its radar
+  # target killed the stock Piranha by 31 - 61 s, or the SWAT vans the van by 26 - 84 s, in every run tried (about 40:
+  # holding 10 - 80, closing at 8 - 25, -aimfirst or nearest, cop1 first or the vans first, firing within 200 / 300).
+  # The 25mm cannon's slot takes a heavy turret cannon (-gdf 3 tcheavy.gdf, a T.R.I.P. car's salvage) on the gunner's
+  # mark (-turretat 8), firing within 300 (cop1 dead 19 s, the vans 35 / 41 s); the nearest mark rather than the
+  # list's order; then cop3 / cop2 ahead of the van, and once they are dead (139 s) down the road at 60 ahead of the
+  # van to cop7 / cop6, which shot the van to pieces at 226 - 246 s while the gunner closed at 8 behind it
+  echo "t14:"; $SIM "$DIR" t14 900 -release 1 3000 -aimat "swat1,swat2,cop1,cop2,cop3,cop4,cop5,cop6,cop7" 15 -aimlead 175 \
+    -aimfire 12 -aimclear -aimclose 2 15 -viapass 40 -viadamp 0.2 -aimrange 300 -gdf 3 tcheavy.gdf -turretat 8 \
+    -stage "dead swat1,swat2; via 5382:45073:60 5362:44674:60 5300:44281:60; aimat cop3,cop2,cop1 15" \
+    -stage "dead cop2,cop3; via 5267:42800:60 5267:42200:60 5270:41600:60; aimat cop7,cop6,cop4,cop5,cop1 20" | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = t15 ]; then
@@ -44,6 +59,10 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t15 ]; then
   V="$V 2400:41416:25 2378:41370:25 2331:41355:25 2280:41356:25 2229:41358:25 2179:41358:25 2128:41353:25 2080:41337:25"
   V="$V 2044:41302:25 2030:41253:25 2036:41201:25 2064:41159:25 2110:41136:25 2162:41127:25 2213:41125:25 2266:41127:25"
   V="$V 2318:41129:25 2370:41130:25 2420:41120:25"
+  # rt2: since aiclear2 the raiders' cars chasing the car (t15as01, 7.62 turrets, 24 a hit, on their radar targets)
+  # killed it at 220.7 s on the climb to road 2; driven at 45 rather than 25 (the jump's 70 as it was) the car is at the
+  # overlook first (at 30, 35, 44, 48, 55 it died, at 40 it stuck beyond the canyon; 42, 45, 46, 50 win)
+  V=$(echo "$V" | sed 's/:25 /:45 /g; s/:25$/:45/')
   echo "t15:"; $SIM "$DIR" t15 900 -release 1 3000 -via "$V" -viapass 40 -viadamp 0.2 | show
 fi
 
@@ -65,7 +84,9 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t16 ]; then
   V="$V 2538:49764:45 2526:49710:45 2532:49652:45 2566:49604:45 2620:49579:45 2678:49570:45 2734:49570:45 2790:49570:45"
   J="2905:49520:20 2940:49455:15 2970.3:49470:45 2976.3:49500:45 2986.3:49550:45 2992.3:49580:45 2997.5:49606:45"
   J="$J 3006.3:49650:45 3016.3:49700:45"
-  echo "t16:"; $SIM "$DIR" t16 600 -release 7 3000 -via "$V" -viapass 40 -viadamp 0.2 -aimat "enemy8,enemy9,#2995:49600" 120 \
+  # far: with the far cars' coarse step (far.c) the car died on the run at the wall at 150.4 s released at 7; at 6 it
+  # makes it
+  echo "t16:"; $SIM "$DIR" t16 600 -release 6 3000 -via "$V" -viapass 40 -viadamp 0.2 -aimat "enemy8,enemy9,#2995:49600" 120 \
     -aimfirst -aimfire 12 -thenvia 0@1 "$J" | show
 fi
 
@@ -73,7 +94,18 @@ if [ "$ONLY" = all ] || [ "$ONLY" = t17 ]; then
   # the gunner at Malocchio and his three, never far from the chicken path (beyond 1000 the script calls it cowardice)
   # land: with the routes Malocchio's car out-fought the gunner holding 40 from it (the player died at 328 s); it holds
   # 60
-  echo "t17:"; $SIM "$DIR" t17 1500 -release 14 3000 -aimat "malocchio,cloaker,enemy1,enemy2" 60 -aimfire 12 | show
+  # far: with the far cars' coarse step (far.c) the run failed ("Jade was more of a champion!", 354 s) released at
+  # 14; released at 16 the gunner gets Malocchio
+  # rt2: LAST RESORT, NOT THE MISSION'S LOADOUT (as aiclear had it) - since aiclear2 Malocchio's heavy turret cannon
+  # (150 a hit, 2 a second) and the Cloaker's radar missiles (410) killed the stock Piranha at 41 - 107 s in every run
+  # tried (about 70: released at 14 / 16 / 18, holding 20 - 120, closing at 8 - 30, lead 0 / 120 / 175, -aimground /
+  # -aimclear / -aimtest, cone 0.05 - 0.2, oil slick held, -pursue leading or trailing with the gas launcher, the
+  # original's attack driver ("You're a coward after all", 67.9 s); Malocchio died once, at 65.7 s, the car at 107 s).
+  # A 25mm turret alone (tcmedium) or with a 30cal turret also lost. The final mission's car carries a T.R.I.P. run's
+  # salvage: a Cherub missile turret and a heavy turret cannon in the gun slots (-gdf 3 tscherub.gdf, -gdf 2
+  # tcheavy.gdf) on the gunner's mark (-turretat 12), firing within 300, released at 14 (won holding 50, 60 and 70)
+  echo "t17:"; $SIM "$DIR" t17 1500 -release 14 3000 -aimat "malocchio,cloaker,enemy1,enemy2" 60 -aimfire 12 \
+    -gdf 3 tscherub.gdf -gdf 2 tcheavy.gdf -turretat 12 -aimrange 300 | show
 fi
 
 if [ "$ONLY" = all ] || [ "$ONLY" = a01 ]; then

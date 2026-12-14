@@ -10,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "combat.h"
 #include "game.h"
+#include "hands.h"
 #include "input.h"
 #include "proj.h"
 #include "special.h"
@@ -95,7 +97,7 @@ static void centre(const game_entity *e, float c[3])
 /* 0x46b050(car's position, car, car's forward axis): over the moving objects (0x57717c) of class 1 other than the car,
  * the nearest whose sphere centre is ahead (d . fwd >= 0) within acos(sqrt(0.9330127)) = 15 degrees of the axis
  * (|d|^2 x 0.9330127 < (d . fwd)^2) and nearer than 650 (|d|^2 < 422500, kept as a double) */
-static int frontal(const game *g, int car)
+static int pick_along(const game *g, int car, const float dir[3])
 {
     const game_entity *e = &g->ent[car];
     double best = 422500.0;
@@ -106,7 +108,7 @@ static int frontal(const game *g, int car)
         float c[3], d[3];
         centre(o, c);
         for (int k = 0; k < 3; k++) d[k] = c[k] - e->pos[k];
-        float dot = d[2] * e->fwd[2] + d[1] * e->fwd[1] + d[0] * e->fwd[0];
+        float dot = d[2] * dir[2] + d[1] * dir[1] + d[0] * dir[0];
         if (dot < 0) continue;
         double dd = (double)d[1] * d[1] + (double)d[2] * d[2] + (double)d[0] * d[0];
         if (!(dd * 0.9330127239227295 < (double)dot * dot)) continue;
@@ -115,6 +117,19 @@ static int frontal(const game *g, int car)
         found = i;
     }
     return found;
+}
+static int frontal(const game *g, int car) { return pick_along(g, car, g->ent[car].fwd); }
+
+/* fixes: 0x45d4d0's hand-gun picks. With the car's hand gun k (its weapon set +0x2c0 & 8 / 0x10: the group bit W+0x4c
+ * of 0x433e40's weapons) held out or not put away (0x433c50(car, k) = 0) - or the car dead (entity flag 0x20) -
+ * 0x46b050 along the car's right row (+0x18: hand 1) or its negation (hand 2, the left); else none. 0x421ca0(car,
+ * pick, 8 / 0x10) stores them at +0x70 / +0x74 */
+static int hand_pick(const game *g, int car, int k)
+{
+    if (!combat_hand_gun(g, car, k) || (hands_away(g->hands, k) && !(g->ent[car].car.flags & 0x20))) return -1;
+    const float *r = g->ent[car].right;
+    const float dir[3] = { k == 1 ? r[0] : -r[0], k == 1 ? r[1] : -r[1], k == 1 ? r[2] : -r[2] };
+    return pick_along(g, car, dir);
 }
 
 /* 0x4202d0's insertion: after every contact as near or nearer */
@@ -173,6 +188,8 @@ void radar_tick(game *g, float dt)
     /* 0x45d4d0: +0x68 the object ahead of the car's nose (+0x6c / +0x70 / +0x74, the rear and hand-gun picks, are
      * read by nothing the player's keys reach) */
     r->front = frontal(g, car);
+    r->hand[0] = hand_pick(g, car, 1);   /* fixes: +0x70 */
+    r->hand[1] = hand_pick(g, car, 2);   /* fixes: +0x74 */
     /* 0x421e30(car): a radar jammer running (special.c). Off (flag 1 clear, or 4) or jammed: no contacts, no target */
     int jammed = special_jammed(g, car);
     if (!(r->flags & 1) || (r->flags & 4) || jammed) {

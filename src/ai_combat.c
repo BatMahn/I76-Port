@@ -392,12 +392,22 @@ static int jamming(const game *g)
     return g->player >= 0 && (g->ent[g->player].car.flags & 0x40000u) != 0;
 }
 
-/* 0x413570: a clear line from 1.5 above the car to 1.5 above the target - the ground (0x45cfd0: unit steps) and
- * the structures (not the cars, not the target) */
+/* 0x413570: a clear line from the car to the target. The ground (0x45cfd0: unit steps) from 1.5 above the car's
+ * origin to 1.5 above the target's bounding-sphere centre (0x4223e0); then (aiclear2) every object of the collision
+ * lists (0x46b1e0 / 0x46b230) but the cars and class-8 / 9 objects (0x42e570) and the target, against the point
+ * moving from 1.5 above the car's sphere centre to the target's over one frame (v = the difference x 1 / dt,
+ * 0x450e60): its sphere + 3 (0x41370a, 0x46a1d0), then its shape grown by 3, faces off (0x476610, pushed at
+ * 0x413762 / 0x413768). Any hit refuses */
+long aic_line_asked, aic_line_refused;
 static int line_clear(game *g, int ei, int ti)
 {
-    const game_entity *e = &g->ent[ei], *t = &g->ent[ti];
-    float p0[3] = { e->pos[0], e->pos[1] + 1.5f, e->pos[2] }, p1[3] = { t->pos[0], t->pos[1] + 1.5f, t->pos[2] }, d[3];
+    const game_entity *e = &g->ent[ei];
+    float c[3], p1[3], d[3];
+    aia_centre(g, ei, c);
+    aia_centre(g, ti, p1);
+    c[1] += 1.5f;
+    p1[1] += 1.5f;
+    float p0[3] = { e->pos[0], e->pos[1] + 1.5f, e->pos[2] };
     for (int k = 0; k < 3; k++) d[k] = p1[k] - p0[k];
     float len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
     int n = (int)len + 1;
@@ -405,9 +415,24 @@ static int line_clear(game *g, int ei, int ti)
         float x = p0[0] + d[0] / len * (float)s, y = p0[1] + d[1] / len * (float)s, z = p0[2] + d[2] / len * (float)s;
         if (y < msn_height(g->msn, x, z)) return 0;
     }
-    return !combat_blocked(g, p0, p1, ti);
+    float dt = g->ai.dt > 0.0001f ? g->ai.dt : 0.0001f, v[3];
+    for (int k = 0; k < 3; k++) v[k] = (p1[k] - c[k]) * (1.0f / dt);
+    for (int oi = 0; oi < g->nent; oi++) {
+        uint32_t cls = g->ent[oi].def->cls;
+        if (oi == ti || cls == 1 || cls == 8 || cls == 9) continue;
+        if (ai_line_object(g, oi, c, v, dt, 3.0f) == 1) return 0;
+    }
+    return 1;
 }
-int aic_line_clear(game *g, int ei, int ti) { return line_clear(g, ei, ti); }   /* for ai_aim.c */
+/* the fire tests' use (0x41461d, 0x413fd7), counted for the harness */
+static int fire_line_clear(game *g, int ei, int ti)
+{
+    aic_line_asked++;
+    if (line_clear(g, ei, ti)) return 1;
+    aic_line_refused++;
+    return 0;
+}
+int aic_line_clear(game *g, int ei, int ti) { return fire_line_clear(g, ei, ti); }   /* for ai_aim.c */
 
 /* 0x4099e0: one car a frame may look (the k-th to ask gets it, k going round) - the port keeps the round in two
  * statics (0x50545c, 0x505448, 0x50544c), reset at the drivers' frame end by 0x409020 only while jamming */
@@ -636,7 +661,7 @@ static int aim_gun(game *g, int ei, int ti, float skill_d, float skill_c, const 
         room = 20.0f;
     }
     if (!(room > miss)) return 0;
-    if (!line_clear(g, ei, ti)) return 0;
+    if (!fire_line_clear(g, ei, ti)) return 0;
     /* no friend (a car of the shooter's team within 100) where the shot will pass within 8 - unless the friend is
      * within 8 of the shooter, and then only within 2 of the shot */
     for (int i = 0; i < g->nent; i++) {

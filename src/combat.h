@@ -85,13 +85,15 @@ int  combat_part_destroyed(const struct game *g, int ent, int k);
  * (hardpoint type 3), and the gun's place and pointing in the world now (0x4551d0) */
 typedef struct { int family, index, kind, turret; float ord_speed, pos[3], fwd[3]; float speed, life; } combat_gun;   /* speed, life: the GDF's (t0913, the harness) */
 int  combat_guns(const struct game *g, int ent, combat_gun *out, int max);
+/* fixes: 1 when the car has hand gun k (1 / 2: 0x433e40's weapon, group bit W+0x4c 8 / 0x10) */
+int  combat_hand_gun(const struct game *g, int ent, int k);
 /* wgroup.c: the car's weapon k - its hardpoint's mount (WEPN +0), HLOC +0x14 (a) and type (b: 3 for a turret gun),
  * GDFC family, and the dot of the gun's forward axis with the car's; -1 past the last */
 int  combat_weapon_place(const struct game *g, int ent, int k, int *mount, int *a, int *b, int *family, float *dot);
 /* 0x455350(weapon, 1): pull the k-th weapon's trigger; the next combat_tick fires it */
 void combat_pull(struct game *g, int ent, int k);
-/* 0x413570's object test: does a structure part (as the shots see them) lie on the line p0 -> p1? ignore: an
- * entity left out (the target) */
+/* does a structure part of classes 2, 7, 10 (as the shots see them) lie on the line p0 -> p1? ignore: an entity left
+ * out. (Was the drivers' clear line; since aiclear2 0x413570 is ai_combat.c's own - kept for the harnesses) */
 int  combat_blocked(const struct game *g, const float p0[3], const float p1[3], int ignore);
 /* t0913, the harness: the same line against what a shot meets (every structure class, no growth) */
 int  combat_shot_blocked(const struct game *g, const float p0[3], const float p1[3], int ignore);
@@ -110,6 +112,8 @@ double combat_side_share(const struct game *g, int ent, int side);
  * group's a and b and its hardpoint's x (0x455140, for 0x4294e0's regions), and 0x456110 (1: destroyed);
  * combat_more_ammo: 0x456640 (the heated seats) */
 int  combat_weapon_hp(const struct game *g, int ent, int k, int *hp, int *hp_max);
+/* carry: 0x4552a0 - the weapon on mount gets hit points hp and (unless -1) ammunition ammo; 1 if there was one */
+int  combat_weapon_set(struct game *g, int ent, int mount, int hp, int ammo);
 int  combat_weapon_comp(const struct game *g, int ent, int j, int *hp, int *hp_max, int *a, int *b, float *x);
 int  combat_weapon_damage(struct game *g, int ent, int j, dmg_info *D);
 void combat_more_ammo(struct game *g, int ent);

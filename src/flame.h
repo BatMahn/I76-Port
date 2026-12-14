@@ -64,4 +64,8 @@ void flame_pic_meet(flame_pic *p, int n, int slot);
 void flame_pic_end(flame_pic *p, int head, int tail, int mode);
 /* the picture of one record (fx.c's overlay through proj_flame_draw); pal the mission's palette */
 void flame_pic_draw(const flame_pic *p, const flame_art *a, swr_target *t, const swr_camera *c, const uint8_t *pal);
+/* fidrender: where flame_pic_draw's polygons go - fn(ctx, ...) for each (fx.c files them into the depth buckets as
+ * 0x46d3d0 does, type 8 by the nearest corner); NULL: painted at once */
+typedef void (*flame_sink_fn)(void *ctx, swr_target *t, const swr_camera *c, const swr_vertex *v, int n, const swr_paint *p);
+void flame_set_sink(flame_sink_fn fn, void *ctx);
 #endif

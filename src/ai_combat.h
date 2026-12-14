@@ -74,6 +74,8 @@ void aic_fire(game *g, int ent, int target);
 int  aic_aim_skilled(game *g, int ent, int target, float skill_d, float skill_c, const combat_gun *gun);
 /* 0x413570 for ai_aim.c: a clear line from the car to the target */
 int  aic_line_clear(game *g, int ent, int target);
+/* aiclear2, for the harness: the fire tests' clear lines asked and refused (shots held back by 0x413570) */
+extern long aic_line_asked, aic_line_refused;
 /* script actions of the drivers' fight (nearestEnemy); -2 if id is not one of them */
 int  aic_action(game *g, int machine, int id, int argc);
 

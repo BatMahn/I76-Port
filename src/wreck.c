@@ -17,6 +17,7 @@
 #include "game.h"
 #include "ground.h"
 #include "special.h"
+#include "vsf.h"
 
 #define NSLOT    10          /* the slots kept here: wheels 0 .. 5, driver 6, engine 7, suspension 8, brakes 9 */
 #define NALL     20          /* +0x3a8's slots: also weapons 10 .. 16 (combat.c) and add-ons 17 .. 19 (special.c) */
@@ -272,6 +273,14 @@ void wreck_free(wreck_sys *w)
 
 void wreck_trace(game *g, int on) { if (g->wreck) g->wreck->trace = on; }
 
+/* carry: vehscn.vsf's conditions (0x487570 / 0x487730): a fitted component's hit points only */
+void wreck_component_set(game *g, int ent, int slot, int hp)
+{
+    wreck_sys *w = g->wreck;
+    if (!w || ent < 0 || ent >= w->n || !w->car[ent].car || slot < 0 || slot >= NSLOT || !w->car[ent].c[slot].cls) return;
+    w->car[ent].c[slot].hp = hp;
+}
+
 int wreck_components(const game *g, int ent, int hp[10], int hp_max[10])
 {
     const wreck_sys *w = g->wreck;
@@ -511,6 +520,7 @@ static void car_died(game *g, int ent)
     }
     if (c->flags & 0x4000) vsnd_car_died(g, ent, 1);   /* vsnd.c: 0x429eb0's 0x476440(ent, 1), the horn held down */
     e->dead = 1;                                  /* the entity's 0x200 */
+    if (!(e->def->flags & 0x10)) vsf_car_died(g, ent);   /* carry: 0x488950 unless 0x42e620 (the player's flag) */
     game_logf(g, c->flags & 0x4000 ? "destroyed: %s (the driver is dead)" : "destroyed: %s", e->def->name);
 }
 

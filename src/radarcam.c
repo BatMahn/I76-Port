@@ -102,15 +102,20 @@ int radarcam_paint(radarcam *rc, const game *g, const uint8_t pal[768], const ui
     memcpy(cam.pos, m + 9, sizeof cam.pos);
     static const uint8_t black[3] = { 0, 0, 0 };
     swr_clear(rc->t, black, black);
-    scene_draw(g->scn, rc->t, &cam, 500.0f);
-    /* the fills: stored rows 0 .. 5h/8 (the lower part) 0.5 grey, the rest 0.7 - where the world left nothing */
+    /* the fills first (fidrender: 0x4210b0 fills, then paints the buckets over them): stored rows 0 .. 5h/8 (the
+     * lower part) 0.5 grey, the rest 0.7 */
     int split = (h * 5) >> 3;
     for (int y = 0; y < h; y++) {
         int stored = h - 1 - y;
-        uint8_t fill = stored < split ? rc->grey5 : rc->grey7;   /* (row 5h/8 itself: the second fill) */
+        memset(rc->t->index + (size_t)y * (size_t)w, stored < split ? rc->grey5 : rc->grey7, (size_t)w);   /* (row 5h/8 itself: the second fill) */
+    }
+    /* fidrender: then only the objects (0x424550), the effects (0x46c5e0) and the smoke (0x46e950) into the buckets,
+     * ranged -10 .. 500, and 0x48d820 - no terrain, roads or sky */
+    scene_draw_side(g->scn, rc->t, &cam, 500.0f, 1);
+    for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             size_t o = (size_t)y * (size_t)w + (size_t)x;
-            uint8_t v = rc->t->layer[o] ? rc->t->index[o] : fill;
+            uint8_t v = rc->t->index[o];
             v = rc->tab[v];                                /* 0x43d8a0 through 0x50a3a0 */
             /* 0x43d910 mode 1 with the mask (top-left aligned): 255 the view, 1 -> 255, else the mask */
             if (y < mh && x < mw) {

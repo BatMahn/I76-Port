@@ -23,12 +23,20 @@ else
   SDL3_LIBS   ?= $(shell $(SDL3_PKG) --libs sdl3 2>/dev/null)
 endif
 
-CORE = src/i76fs.c src/bwd2.c src/geo.c src/tex.c src/defs.c src/msn.c src/fsm.c src/bookmark.c
-DRAW = src/swr.c src/scene.c src/light.c src/bucket.c src/shadow.c src/facetree.c src/scatter.c
-GAME = src/game.c src/ai.c src/route.c src/ai_combat.c src/ai_aim.c src/col.c src/dyn.c src/fnt.c src/snd.c src/combat.c src/ground.c src/hud.c src/sfx.c src/wreck.c src/proj.c src/wgroup.c src/input.c src/fx.c src/light_game.c src/turret.c src/dash.c src/missions.c src/music.c src/vsnd.c src/radar.c src/debris.c src/flame.c src/hands.c src/melee.c src/sact.c src/handgun.c src/special.c src/radarcam.c src/stab.c src/heli.c
+CORE = src/i76fs.c src/bwd2.c src/geo.c src/tex.c src/defs.c src/msn.c src/fsm.c src/bookmark.c src/vsffile.c
+DRAW = src/swr.c src/scene.c src/light.c src/bucket.c src/shadow.c src/facetree.c src/scatter.c src/ctlcfg.c
+GAME = src/resamp.c src/game.c src/ai.c src/route.c src/ai_combat.c src/ai_aim.c src/col.c src/dyn.c src/fnt.c src/snd.c src/combat.c src/ground.c src/hud.c src/sfx.c src/wreck.c src/proj.c src/wgroup.c src/input.c src/fx.c src/light_game.c src/turret.c src/dash.c src/missions.c src/music.c src/vsnd.c src/radar.c src/debris.c src/flame.c src/hands.c src/melee.c src/sact.c src/handgun.c src/special.c src/radarcam.c src/stab.c src/heli.c src/igmenu.c src/ttf.c src/vsf.c src/gunmodel.c
 HDRS = $(wildcard src/*.h)
+# miniaudio's decoders for the music (src/musicdec.c is the one file that includes third_party/): one object, built once
+MUSICDEC = build/musicdec$(if $(WINDOWS),-win,).o
+GAME += src/far.c
+GAME += $(MUSICDEC)
 
 all: build/i76tool$(EXE) build/i76shot$(EXE) build/i76sim$(EXE)
+
+$(MUSICDEC): src/musicdec.c src/musicdec.h third_party/miniaudio/miniaudio.h third_party/stb_vorbis/stb_vorbis.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -isystem third_party/miniaudio -isystem third_party/stb_vorbis -c -o $@ src/musicdec.c
 
 build/i76tool$(EXE): tools/i76tool.c $(CORE) $(HDRS)
 	@mkdir -p build
@@ -48,6 +56,14 @@ build/projtest$(EXE): tools/projtest.c $(CORE) $(DRAW) $(GAME) $(HDRS)
 	$(CC) $(CFLAGS) -o $@ tools/projtest.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
 
 	@mkdir -p build
+
+# audioqa: the sound's test benches (not built by "all"; tools/thdn.py measures what they write)
+build/musictest$(EXE): tools/musictest.c $(CORE) $(DRAW) $(GAME) src/shell.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ tools/musictest.c src/shell.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
+build/sndtest$(EXE): tools/sndtest.c $(CORE) $(DRAW) $(GAME) src/shell.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ tools/sndtest.c src/shell.c $(CORE) $(DRAW) $(GAME) $(LDLIBS)
 
 # route.c's test bench (not built by "all"): build/routetest <gamedir> <mission> <x> <z> <yaw> <path> <speed> <seconds>
 build/routetest$(EXE): tools/routetest.c $(CORE) $(DRAW) $(GAME) $(HDRS)
@@ -75,11 +91,17 @@ SDL3_CHECK = @test -f "$(SDL3_DIR)/include/SDL3/SDL.h" || { echo "set SDL3_DIR t
 else
 SDL3_CHECK = @$(SDL3_PKG) --exists 'sdl3 >= 3.2.0' 2>/dev/null || { echo "SDL3 >= 3.2.0 not found by $(PKG_CONFIG): install SDL3's development files or set SDL3_DIR=<prefix>" >&2; exit 1; }
 endif
-i76: build/i76$(EXE) build/i76view$(EXE)
-build/i76$(EXE): tools/i76.c src/shell.c $(CORE) $(DRAW) $(GAME) $(HDRS)
+i76: build/i76$(EXE) build/i76view$(EXE) build/i76splash$(EXE)
+build/i76$(EXE): tools/i76.c tools/i76win.c tools/i76win.h tools/i76movie.c tools/i76movie.h tools/i76audio.c tools/i76audio.h src/vidfx.c src/shell.c $(CORE) $(DRAW) $(GAME) $(HDRS)
 	$(SDL3_CHECK)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(SDL3_CFLAGS) -o $@ tools/i76.c src/smk.c src/shell.c $(CORE) $(DRAW) $(GAME) $(SDL3_LIBS) $(LDLIBS)
+	$(CC) $(CFLAGS) $(SDL3_CFLAGS) -o $@ tools/i76.c tools/i76win.c tools/i76movie.c tools/i76audio.c src/vidfx.c src/smk.c src/shell.c $(CORE) $(DRAW) $(GAME) $(SDL3_LIBS) $(LDLIBS)
+# splash: the launcher, the CD's SPLASH.EXE rebuilt (tools/i76splash.c; README "The launcher"); a GUI program on Windows
+SPLASH = tools/i76splash.c tools/i76avi.c src/bookmark.c src/vidfx.c
+build/i76splash$(EXE): $(SPLASH) tools/i76avi.h src/bookmark.h src/vidfx.h
+	$(SDL3_CHECK)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL3_CFLAGS) -o $@ $(SPLASH) $(SDL3_LIBS) $(LDLIBS) $(if $(WINDOWS),-mwindows,)
 build/i76view$(EXE): tools/i76view.c $(CORE) $(DRAW) $(HDRS)
 	$(SDL3_CHECK)
 	@mkdir -p build
@@ -95,7 +117,7 @@ check: build/i76tool$(EXE) build/i76sim$(EXE)
 # the game, the viewer and the tools under $(DESTDIR)$(PREFIX)/bin, the documents under share/doc/i76-port
 install: all i76
 	install -d $(DESTDIR)$(PREFIX)/bin $(DESTDIR)$(PREFIX)/share/doc/i76-port
-	install -m 755 build/i76 build/i76view build/i76tool build/i76sim build/i76shot $(DESTDIR)$(PREFIX)/bin/
+	install -m 755 build/i76 build/i76splash build/i76view build/i76tool build/i76sim build/i76shot $(DESTDIR)$(PREFIX)/bin/
 	install -m 644 README.md FOLDER_SETUP.md KNOWN_ISSUES.md CHANGELOG.md ASSUMPTIONS.md THIRD_PARTY.md LICENSE \
 	        $(DESTDIR)$(PREFIX)/share/doc/i76-port/
 

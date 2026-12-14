@@ -8,7 +8,9 @@
 #include <stdlib.h>
 
 #include "combat.h"
+#include "debris.h"
 #include "dyn.h"
+#include "fx.h"
 #include "game.h"
 #include "proj.h"
 
@@ -67,4 +69,12 @@ void light_tick(game *g)
     float pos[3], flown, age;
     for (int k = 0; proj_get(g, k, &kind, pos, &flown, &age) == 0; k++)
         if ((kind >= 2 && kind <= 5) || kind == 7 || kind == 8 || kind == 17) scene_light_point(g->scn, pos, 25.0f);
+    /* fidrender: 0x4540d0 gives every effect it makes (fx.c's explosions, hits, fire) a point light of range 20 at the
+     * effect's entity (0x4542c1: 0x43a1f0(entity, 0, 20, 0, 0, 0)) for as long as the effect lives */
+    char key[9];
+    int frame;
+    for (int k = 0; fx_get(g, k, key, pos, &frame) == 0; k++) scene_light_point(g->scn, pos, 20.0f);
+    /* fidrender: 0x454940 one of 25 at a muzzle flash's entity while its frames run (0x454a25; 0x454a60 removes it) */
+    for (int k = 0, got; (got = debris_flash_get(g, k, pos)) >= 0; k++)
+        if (got == 0) scene_light_point(g->scn, pos, 25.0f);
 }

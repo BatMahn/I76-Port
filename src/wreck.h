@@ -61,6 +61,8 @@ int  wreck_sign_hit(struct game *g, int ent, const dmg_info *D);
 
 /* for the harness: a car's component hit points (slot 0 .. 9), -1 for an empty slot; returns slots filled */
 int  wreck_components(const struct game *g, int ent, int hp[10], int hp_max[10]);
+/* carry: a fitted component's hit points (slot 0 .. 9) as vehscn.vsf has them (0x487570 / 0x487730) */
+void wreck_component_set(struct game *g, int ent, int slot, int hp);
 /* for the harness (i76sim -hurt): a type-1 blow of amount to component slot (0 - 19) of a car, through the slot's
  * damage function as 0x42bf90 calls it once it has picked the slot; returns 1 if that destroyed it */
 int  wreck_component_hit(struct game *g, int ent, int slot, int amount);

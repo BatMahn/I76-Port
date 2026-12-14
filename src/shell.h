@@ -32,7 +32,8 @@
  * exit question (state 2, 0x100334b0), I76PLYR.DEF read and written (0x10039e20 / 0x10039f30), "trip4.spc" as a file,
  * the melee set-up (0x10013040 states 0 / 1: the map or scenario, - / + opponents, ENTER AREA, CANCEL) and the
  * STANDINGS after a melee (0xc025, 0x1003bb50, NSCR.DAT) - the files are bookmark.h's. Not here: choosing and
- * repairing parts on the form, the van, Control Configuration, Modem Setup and Credits (OPTIONS' Graphic Detail and Audio
+ * repairing parts on the form (carry: in part), the van (carry), Modem Setup and Credits (Control Configuration, state 7, is the "igmenu" work's:
+ * ctlcfg.h) (OPTIONS' Graphic Detail and Audio
  * Control pages are the "detail" work's: states 5 and 6), the melee set-up's car / variant /
  * chassis / name, the car choice before mission 17, multiplayer, the ending; ASSUMPTIONS.md lists what the port does
  * instead. The keyboard is the port's: the original's screens are mouse only (but for a bookmark's name).
@@ -60,10 +61,12 @@ enum { SHELL_KEY_UP, SHELL_KEY_DOWN, SHELL_KEY_LEFT, SHELL_KEY_RIGHT, SHELL_KEY_
 /* the screens */
 enum { SHELL_MAIN_MENU = 0xc00e, SHELL_MISSION_LIST = 0xc020,
        SHELL_REPAIR = 0xc00f, SHELL_NOTICE = 0xc015, SHELL_SALVAGE = 0xc017,   /* between T.R.I.P. missions */
+       SHELL_CAR_CHOICE = 0xc00d,   /* carry: the car before mission 17 (0x100337c0) */
        /* shell3: the states of 0x10026420 that are screens over another (0x100 + the state) and the melee set-up */
        SHELL_OPTIONS = 0x100, SHELL_SAVE_BOOKMARK = 0x101, SHELL_EXIT_ASK = 0x102, SHELL_PLAY_OPTIONS = 0x104,
        SHELL_LOAD_BOOKMARK = 0x10b, SHELL_MELEE_SETUP = 0xc021, SHELL_STANDINGS = 0xc025,
-       SHELL_GRAPHIC_DETAIL = 0x105, SHELL_AUDIO = 0x106 /* detail: OPTIONS' states 5 and 6 */ };
+       SHELL_GRAPHIC_DETAIL = 0x105, SHELL_AUDIO = 0x106 /* detail: OPTIONS' states 5 and 6 */,
+       SHELL_CONTROLS = 0x107 /* igmenu: OPTIONS' state 7, Control Configuration (ctlcfg.h) */ };
 /* a mission's outcome as I76.EXE leaves it in 0x4a80f4 */
 enum { SHELL_LOST = 0, SHELL_WON = 1, SHELL_QUIT_MISSION = 2 };
 
@@ -111,9 +114,18 @@ int  shell_melee_cars(const shell *s, char player[16], char opp[7][16], unsigned
  * (deaths: the player's car dead, kills 0x4ed940, score 0x4ed93c) for the STANDINGS screen (0xc025) */
 void shell_melee_result(shell *s, int deaths, int kills, long score);
 
+/* igmenu: Control Configuration (ctlcfg.h). A key, mouse button or joystick button pressed, in input.h's terms -
+ * kind INPUT_KEYBOARD and a KB_ channel, INPUT_MOUSE and 0 left / 1 middle / 2 right, INPUT_JOYSTICK1 .. and a button
+ * 0 .. 31 or INPUT_JOY_HAT + 0 .. 3 - for the next shell_frame: the page's right click (the right button) and its
+ * "Press any key or button..." wait read them. And whether a joystick is plugged in (the device list 0x1000acc0) */
+void shell_control(shell *s, int kind, int channel);
+void shell_set_joystick(shell *s, int present);
+
 /* the tools' scripted input: space-separated events, each followed by frames of shell_frame until one answers other
  * than SHELL_RUN - "m:x,y" the pointer to x,y (one frame); "c:x,y" a click there (button down a frame, up a frame);
- * "k:up|down|left|right|enter|esc|back" a key (two frames); "t:text" characters typed ('~' types a space); "f:n" n frames; "p" calls shot(ctx, s); "o:n"
+ * "k:up|down|left|right|enter|esc|back" a key (two frames); "t:text" characters typed ('~' types a space); "f:n" n frames; "p" calls shot(ctx, s);
+ * carry: "v:path" the file put in as vehscn.vsf (as the game
+ * leaves it after a won mission); igmenu: "r:x,y" a right click there, "kc:n" the key of input.h channel n pressed (one frame each); "o:n"
  * shell_mission_ended(s, n) - a mission ended with outcome n (also after a launch, which otherwise ends the script). Returns the last
  * answer (SHELL_RUN when the script ran out) */
 int  shell_script(shell *s, const char *script, void (*shot)(void *ctx, shell *s), void *ctx);
